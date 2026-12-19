@@ -135,7 +135,8 @@ class TuyaDevice extends EventEmitter {
    * // get all available data from device
    * tuya.get({schema: true}).then(data => console.log(data))
    * @returns {Promise<Boolean|undefined|Object>}
-   * returns boolean if single property is requested, otherwise returns object of results
+   * returns boolean if single property is requested, otherwise returns object of results.
+   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer.
    */
   async get(options = {}) {
     const payload = {
@@ -223,7 +224,8 @@ class TuyaDevice extends EventEmitter {
    * // get all available data from device
    * tuya.refresh({schema: true}).then(data => console.log(data))
    * @returns {Promise<Object>}
-   * returns object of results
+   * returns object of results.
+   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer.
    */
   refresh(options = {}) {
     const payload = {
@@ -471,7 +473,7 @@ class TuyaDevice extends EventEmitter {
    * that connects to a device if necessary and
    * retries until the query could be written.
    * A written query is never sent again: rejects if
-   * the device does not answer it in time.
+   * the device does not answer it in time after that.
    * @private
    * @param {Buffer} buffer buffer of data
    * @param {Object} request describes the encoded request
@@ -522,30 +524,36 @@ class TuyaDevice extends EventEmitter {
   }
 
   /**
-   * Finds the sequence number of the request a packet answers.
+   * Finds the request a packet answers.
    * Some devices number their replies with their own counter, so a
    * query reply without an exact match answers the oldest open query.
    * @private
    * @param {Packet} packet received packet
-   * @returns {Number|String|undefined} key in `_resolvers`, `undefined` if
+   * @returns {String|undefined} key in `_resolvers`, `undefined` if
    * no request matches or if it is unclear which subdevice answered
    */
   _findRequest({sequenceN, commandByte, payload}) {
-    const exact = this._resolvers[sequenceN];
-    if (QUERY_COMMANDS.includes(commandByte) && !(exact && QUERY_COMMANDS.includes(exact.commandByte))) {
-      let queries = Object.entries(this._resolvers).filter(([, resolver]) =>
-        resolver.client === this.client && QUERY_COMMANDS.includes(resolver.commandByte));
+    const isQuery = ([, resolver]) => QUERY_COMMANDS.includes(resolver.commandByte);
+    const requests = Object.entries(this._resolvers).filter(([, {client}]) => client === this.client);
+    const exact = requests.find(([key]) => key === String(sequenceN));
 
-      if (new Set(queries.map(([, {cid}]) => cid)).size > 1) {
-        queries = payload && payload.cid ? queries.filter(([, {cid}]) => cid === payload.cid) : [];
+    if (QUERY_COMMANDS.includes(commandByte)) {
+      const cid = payload ? payload.cid : undefined;
+      if (exact && isQuery(exact) && (!cid || !exact[1].cid || exact[1].cid === cid)) {
+        return exact[0];
       }
 
-      if (queries.length > 0) {
+      const queries = requests.filter(request => isQuery(request) && (!cid || request[1].cid === cid));
+      if (new Set(queries.map(([, resolver]) => resolver.cid)).size === 1) {
         return queries[0][0];
+      }
+
+      if (exact && isQuery(exact)) {
+        return undefined;
       }
     }
 
-    return exact && sequenceN;
+    return exact && exact[0];
   }
 
   /**
@@ -980,7 +988,9 @@ class TuyaDevice extends EventEmitter {
 
       // Remove resolver
       delete this._resolvers[request];
-      this._expectRefreshResponseForSequenceN = undefined;
+      if (request === String(this._expectRefreshResponseForSequenceN)) {
+        this._expectRefreshResponseForSequenceN = undefined;
+      }
     }
   }
 

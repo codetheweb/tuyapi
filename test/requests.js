@@ -136,3 +136,51 @@ test.serial('a queued set() does not replace an open get()', async t => {
   const [, , value] = await Promise.all([device.set({set: true}), device.set({set: true}), device.get()]);
   t.is(value, 'read');
 });
+
+test.serial('replies with the sent sequence numbers may arrive in any order', async t => {
+  const {device} = await setup(t, (packet, reply, requests) => {
+    if (requests.length === 2) {
+      reply(CommandType.DP_QUERY, requests[1].sequenceN, {dps: {1: 'second'}});
+      reply(CommandType.DP_QUERY, requests[0].sequenceN, {dps: {1: 'first'}});
+    }
+  });
+
+  t.deepEqual(await Promise.all([device.get(), device.get()]), ['first', 'second']);
+});
+
+test.serial('an open get() and refresh() both resolve with different sequence numbers', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => reply(commandByte, sequenceN + 50, {dps: {1: commandByte}}));
+
+  const results = await Promise.all([device.get({schema: true}), device.refresh({schema: true})]);
+  t.deepEqual(results.map(({dps}) => dps[1]), [CommandType.DP_QUERY, CommandType.DP_REFRESH]);
+});
+
+for (const [name, offset] of [['the sent', 0], ['a different', 50]]) {
+  test.serial(`a reply of another subdevice with ${name} sequence number is ignored`, async t => {
+    const {device} = await setup(t, ({sequenceN}, reply) => {
+      reply(CommandType.DP_QUERY, sequenceN + offset, {cid: 'A', dps: {1: 'A'}});
+      reply(CommandType.DP_QUERY, sequenceN + 60, {cid: 'B', dps: {1: 'B'}});
+    });
+
+    t.is(await device.get({cid: 'B'}), 'B');
+  });
+}
+
+for (const [name, sequenceN] of [['a different', () => 900], ['an old', requests => requests[0].sequenceN]]) {
+  test.serial(`a request of a closed connection is not answered by ${name} sequence number`, async t => {
+    const {device} = await setup(t, (packet, reply, requests) => {
+      if (requests.length === 2) {
+        reply(CommandType.DP_QUERY, sequenceN(requests), {dps: {1: 'new'}});
+      }
+    });
+    const closed = t.throwsAsync(device.get(), {code: 'ERR_RESPONSE_TIMEOUT'});
+    await delay(50);
+    device.disconnect();
+    // Let the old socket close before connecting again
+    await delay(50);
+    await device.connect();
+
+    t.is(await device.get(), 'new');
+    await closed;
+  });
+}
