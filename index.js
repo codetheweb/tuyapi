@@ -405,6 +405,11 @@ class TuyaDevice extends EventEmitter {
       sequenceN
     });
 
+    // Without a response to wait for, a failed send would go unnoticed
+    if (!isValidString(this.device.ip)) {
+      return this.connect();
+    }
+
     // Make sure we only resolve or reject once
     let resolvedOrRejected = false;
 

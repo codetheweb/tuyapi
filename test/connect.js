@@ -69,3 +69,20 @@ test.serial('a late send failure of a timed out set() does not affect the next s
   device._setResolver('done');
   t.is(await next, 'done');
 });
+
+test.serial('set() without IP rejects even if no response is expected', async t => {
+  const device = new TuyAPI({id: '22325186db4a2217dc8e',
+                             key: '4226aa407d5c1e2b'});
+
+  await t.throwsAsync(() => device.set({set: true, shouldWaitForResponse: false}), {message: /No IP address known/});
+});
+
+test.serial('a set() that could not be sent does not block the next one', async t => {
+  const device = new TuyAPI({id: '22325186db4a2217dc8e',
+                             key: '4226aa407d5c1e2b',
+                             ip: 'localhost'});
+  device._send = () => Promise.reject(new Error('Send failed'));
+
+  await t.throwsAsync(() => device.set({set: true}), {message: 'Send failed'});
+  await t.throwsAsync(() => device.set({set: true}), {message: 'Send failed'});
+});
