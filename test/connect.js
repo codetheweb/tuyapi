@@ -1,4 +1,5 @@
 import test from 'ava';
+import TuyaStub from '@tuyapi/stub';
 
 const TuyAPI = require('..');
 
@@ -22,4 +23,25 @@ test.serial('get() without IP fails fast instead of retrying', async t => {
 
   // Retrying would take ~31 seconds (5 retries with exponential backoff)
   t.true(Date.now() - start < 1000);
+});
+
+test.serial('set() works after an earlier set() failed without IP', async t => {
+  const id = '22325186db4a2217dc8e';
+  const key = '4226aa407d5c1e2b';
+  const stub = new TuyaStub({id, key, state: {1: false}});
+  stub.startServer();
+
+  const device = new TuyAPI({id, key, issueGetOnConnect: false});
+
+  try {
+    await t.throwsAsync(() => device.set({set: true}), {message: /No IP address known/});
+
+    device.device.ip = 'localhost';
+    await device.set({set: true});
+
+    t.true(stub.getProperty('1'));
+  } finally {
+    device.disconnect();
+    stub.shutdown();
+  }
 });

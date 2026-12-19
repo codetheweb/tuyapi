@@ -424,6 +424,8 @@ class TuyaDevice extends EventEmitter {
         this._send(buffer).catch(error => {
           if (options.shouldWaitForResponse && !resolvedOrRejected) {
             resolvedOrRejected = true;
+            this._setResolver = undefined;
+            this._setResolveAllowGet = undefined;
             reject(error);
           }
         });
