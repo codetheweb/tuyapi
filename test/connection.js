@@ -4,6 +4,8 @@ import test from 'ava';
 import delay from 'delay';
 
 const TuyAPI = require('..');
+const {MessageParser, CommandType} = require('../lib/message-parser');
+
 const key = '0123456789abcdef';
 
 // A minimal wire-protocol peer: complete the real session-key exchange without
@@ -268,6 +270,8 @@ for (const version of ['3.4', '3.5']) {
     const {device} = await setup(t, version, (socket, request) => socket.write(handshakeResponse(request, version)));
     device._responseTimeout = 0.1;
     await device.connect();
+    // A ping in the same millisecond as the device creation does not count as missed
+    await delay(10);
     await device._sendPing();
     await delay(200);
     t.false(device.isConnected());
@@ -289,6 +293,25 @@ for (const version of ['3.4', '3.5']) {
     await t.throwsAsync(bounded(device.connect()), {message: /HMAC mismatch/});
     t.true(await bounded(retry));
     t.is(errors.length, 1);
+  });
+}
+
+for (const [name, change] of [
+  ['an invalid authentication tag', response => {
+    response[response.length - 5] ^= 0xFF;
+    return response;
+  }],
+  ['a payload that is too short', () => new MessageParser({key, version: '3.5'}).encode({data: Buffer.alloc(20), commandByte: CommandType.SESS_KEY_NEG_RES, sequenceN: 1})]
+]) {
+  test.serial(`3.5: a handshake response with ${name} rejects and permits reconnection`, async t => {
+    const {device, errors} = await setup(t, '3.5', (socket, request) => {
+      const response = change(handshakeResponse(request, '3.5'));
+      socket.write(response);
+    });
+    await t.throwsAsync(bounded(device.connect()), {message: /Invalid response to the session key negotiation/});
+    t.is(errors.length, 1);
+    t.true(await bounded(device.connect()));
+    t.true(device.isConnected());
   });
 }
 

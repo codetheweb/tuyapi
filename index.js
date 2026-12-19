@@ -564,6 +564,22 @@ class TuyaDevice extends EventEmitter {
   }
 
   /**
+   * Reject the pending connection, close its socket and report the error
+   */
+  _failConnect(error) {
+    this._rejectConnect(error);
+    this.disconnect();
+    /**
+     * Emitted on socket error, usually a
+     * result of a connection timeout.
+     * Also emitted on parsing errors.
+     * @event TuyaDevice#error
+     * @property {Error} error error event
+     */
+    this.emit('error', error);
+  }
+
+  /**
    * Finish connecting and resolve
    */
   _finishConnect() {
@@ -651,16 +667,7 @@ class TuyaDevice extends EventEmitter {
       }
 
       const error = new Error('connection timed out');
-      this._rejectConnect(error);
-      this.disconnect();
-      /**
-       * Emitted on socket error, usually a
-       * result of a connection timeout.
-       * Also emitted on parsing errors.
-       * @event TuyaDevice#error
-       * @property {Error} error error event
-       */
-      this.emit('error', error);
+      this._failConnect(error);
     }, this._connectTimeout * 1000);
 
     // Add event listeners to socket
@@ -743,9 +750,7 @@ class TuyaDevice extends EventEmitter {
       }
 
       const error = new Error('Connection closed before it was established');
-      this._rejectConnect(error);
-      this.disconnect();
-      this.emit('error', error);
+      this._failConnect(error);
     });
 
     client.on('connect', () => {
@@ -771,9 +776,7 @@ class TuyaDevice extends EventEmitter {
           client.write(buffer);
         } catch (error) {
           debug('Error binding key for protocol 3.4, 3.5: ' + error);
-          this._rejectConnect(error);
-          this.disconnect();
-          this.emit('error', error);
+          this._failConnect(error);
         }
 
         return;
@@ -786,9 +789,7 @@ class TuyaDevice extends EventEmitter {
     try {
       client.connect(this.device.port, this.device.ip);
     } catch (error) {
-      this._rejectConnect(error);
-      this.disconnect();
-      this.emit('error', error);
+      this._failConnect(error);
     }
 
     return connectPromise;
@@ -799,6 +800,12 @@ class TuyaDevice extends EventEmitter {
     if (packet.commandByte === CommandType.SESS_KEY_NEG_RES) {
       if (!this.connectPromise) {
         debug('Protocol 3.4, 3.5: Ignore Key exchange message because no connection in progress.');
+        return;
+      }
+
+      // The payload is not a Buffer if it could not be decrypted
+      if (!Buffer.isBuffer(packet.payload) || packet.payload.length < 48) {
+        this._failConnect(new Error('Invalid response to the session key negotiation'));
         return;
       }
 
@@ -815,9 +822,7 @@ class TuyaDevice extends EventEmitter {
       const expLocalHmac = packet.payload.slice(16, 16 + 32).toString('hex');
       if (expLocalHmac !== calcLocalHmac) {
         const err = new Error(`HMAC mismatch(keys): expected ${expLocalHmac}, was ${calcLocalHmac}. ${packet.payload.toString('hex')}`);
-        this._rejectConnect(err);
-        this.disconnect();
-        this.emit('error', err);
+        this._failConnect(err);
         return;
       }
 
