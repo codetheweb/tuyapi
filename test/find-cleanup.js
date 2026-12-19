@@ -36,7 +36,7 @@ test.serial('find() closes its UDP listeners when it rejects', async t => {
     const device = new TuyAPI({id: '22325186db4a2217dc8e',
                                key: '4226aa407d5c1e2b'});
 
-    const rejection = t.throwsAsync(device.find({timeout: 5}));
+    const rejection = t.throwsAsync(device.find({timeout: 5}), {message: /Packet too short/});
 
     // Wait for the listeners to be bound, then send a
     // packet that can't be parsed, which makes find() reject
