@@ -14,6 +14,11 @@ const {UDP_KEY} = require('./lib/config');
 
 const QUERY_COMMANDS = [CommandType.DP_QUERY, CommandType.DP_QUERY_NEW];
 const RESPONSE_TIMEOUT = 'ERR_RESPONSE_TIMEOUT';
+const CONNECTION_CLOSED = 'ERR_CONNECTION_CLOSED';
+
+function requestError(code, message) {
+  return Object.assign(new Error(message), {code});
+}
 
 /**
  * Represents a Tuya device.
@@ -106,6 +111,10 @@ class TuyaDevice extends EventEmitter {
     this._setQueue = new PQueue({
       concurrency: 1
     });
+    this._queryQueue = new PQueue({
+      concurrency: 1
+    });
+    this._openQuery = undefined;
 
     // List of dps which needed CommandType.DP_REFRESH (command 18) to force refresh their values.
     // Power data - DP 19 on some 3.1/3.3 devices, DP 5 for some 3.1 devices.
@@ -136,7 +145,8 @@ class TuyaDevice extends EventEmitter {
    * tuya.get({schema: true}).then(data => console.log(data))
    * @returns {Promise<Boolean|undefined|Object>}
    * returns boolean if single property is requested, otherwise returns object of results.
-   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer.
+   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer and with
+   * `ERR_CONNECTION_CLOSED` if the connection closes first. Queries are sent one after another.
    */
   async get(options = {}) {
     const payload = {
@@ -153,21 +163,13 @@ class TuyaDevice extends EventEmitter {
 
     const commandByte = this.device.version === '3.4' || this.device.version === '3.5' ? CommandType.DP_QUERY_NEW : CommandType.DP_QUERY;
 
-    const sequenceN = ++this._currentSequenceN;
-    // Create byte buffer
-    const buffer = this.device.parser.encode({
-      data: payload,
-      commandByte,
-      sequenceN
-    });
-
     let data;
     // Send request to read data - should work in most cases beside Protocol 3.2
     if (this.device.version !== '3.2') {
       debug('GET Payload:');
       debug(payload);
 
-      data = await this._send(buffer, {sequenceN, commandByte, cid: options.cid});
+      data = await this._query(payload, commandByte);
     }
 
     // If data read failed with defined error messages or device uses Protocol 3.2 we need to read differently
@@ -225,7 +227,8 @@ class TuyaDevice extends EventEmitter {
    * tuya.refresh({schema: true}).then(data => console.log(data))
    * @returns {Promise<Object>}
    * returns object of results.
-   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer.
+   * Rejects with code `ERR_RESPONSE_TIMEOUT` if the device does not answer and with
+   * `ERR_CONNECTION_CLOSED` if the connection closes first. Queries are sent one after another.
    */
   refresh(options = {}) {
     const payload = {
@@ -243,19 +246,10 @@ class TuyaDevice extends EventEmitter {
     debug('GET Payload (refresh):');
     debug(payload);
 
-    const sequenceN = ++this._currentSequenceN;
-    // Create byte buffer
-    const buffer = this.device.parser.encode({
-      data: payload,
-      commandByte: CommandType.DP_REFRESH,
-      sequenceN
-    });
-
     // Send request and parse response
     return new Promise((resolve, reject) => {
-      this._expectRefreshResponseForSequenceN = sequenceN;
       // Send request
-      this._send(buffer, {sequenceN, commandByte: CommandType.DP_REFRESH, cid: options.cid}).then(async data => {
+      this._query(payload, CommandType.DP_REFRESH).then(async data => {
         if (data === 'json obj data unvalid') {
           // Some devices don't respond to DP_QUERY so, for DPS get commands, fall
           // back to using SEND with null value. This appears to always work as
@@ -427,7 +421,7 @@ class TuyaDevice extends EventEmitter {
         }
 
         // Send request
-        this._send(buffer, {sequenceN, commandByte, cid: options.cid}).catch(error => {
+        this._send(buffer, sequenceN).catch(error => {
           if (options.shouldWaitForResponse && !resolvedOrRejected) {
             resolvedOrRejected = true;
             reject(error);
@@ -469,54 +463,16 @@ class TuyaDevice extends EventEmitter {
   }
 
   /**
-   * Sends a query to a device. Helper function
-   * that connects to a device if necessary and
-   * retries until the query could be written.
-   * A written query is never sent again: rejects if
-   * the device does not answer it in time after that.
+   * Connects to the device if necessary and runs an action.
+   * Retries up to 5 times, unless the action rejects with an `AbortError`.
    * @private
-   * @param {Buffer} buffer buffer of data
-   * @param {Object} request describes the encoded request
-   * @param {Number} request.sequenceN sequence number encoded in the buffer
-   * @param {Number} request.commandByte command byte encoded in the buffer
-   * @param {String} [request.cid] cid of the addressed subdevice
-   * @returns {Promise<any>} returned data for request
+   * @param {Function} action runs on an established connection
+   * @returns {Promise<any>} result of the action
    */
-  _send(buffer, {sequenceN, commandByte, cid}) {
-    // Retry up to 5 times
-    return pRetry(() => {
-      return new Promise((resolve, reject) => {
-        // Send data
-        this.connect().then(() => {
-          try {
-            this.client.write(buffer);
-
-            const timeout = setTimeout(() => {
-              debug(`No response for sequence number ${sequenceN}, removing resolver`);
-              if (this._resolvers[sequenceN] === resolver) {
-                delete this._resolvers[sequenceN];
-              }
-
-              const error = new Error('Timeout waiting for response from device id: ' + this.device.id);
-              error.code = RESPONSE_TIMEOUT;
-              reject(new pRetry.AbortError(error));
-            }, this._responseTimeout * 5000);
-            timeout.unref();
-
-            // Add resolver function
-            const resolver = data => {
-              clearTimeout(timeout);
-              resolve(data);
-            };
-
-            Object.assign(resolver, {commandByte, cid, client: this.client});
-            this._resolvers[sequenceN] = resolver;
-          } catch (error) {
-            reject(error);
-          }
-        })
-          .catch(error => reject(error));
-      });
+  _withConnection(action) {
+    return pRetry(async () => {
+      await this.connect();
+      return action();
     }, {
       onFailedAttempt: error => {
         debug(`Attempt ${error.attemptNumber} failed. There are ${error.retriesLeft} retries left.`);
@@ -524,47 +480,109 @@ class TuyaDevice extends EventEmitter {
   }
 
   /**
+   * Sends an encoded command to the device.
+   * @private
+   * @param {Buffer} buffer encoded command
+   * @param {Number} sequenceN sequence number encoded in the buffer
+   * @returns {Promise<any>} returned data for the command
+   */
+  _send(buffer, sequenceN) {
+    return this._withConnection(() => this._request(buffer, sequenceN));
+  }
+
+  /**
+   * Sends a query to the device.
+   * Some devices number their replies with their own counter, so replies
+   * can only be assigned reliably while a single query is open.
+   * @private
+   * @param {Object} data payload of the query
+   * @param {Number} commandByte command byte of the query
+   * @returns {Promise<any>} returned data for the query
+   */
+  _query(data, commandByte) {
+    return this._withConnection(() => this._queryQueue.add(() => {
+      if (!this._connected) {
+        throw new pRetry.AbortError(requestError(CONNECTION_CLOSED, 'Connection closed before the query was sent'));
+      }
+
+      const sequenceN = ++this._currentSequenceN;
+      const buffer = this.device.parser.encode({data, commandByte, sequenceN});
+
+      this._openQuery = {sequenceN, commandByte, cid: data.cid};
+      if (commandByte === CommandType.DP_REFRESH) {
+        this._expectRefreshResponseForSequenceN = sequenceN;
+      }
+
+      return this._request(buffer, sequenceN);
+    }));
+  }
+
+  /**
+   * Writes a packet and waits for the response.
+   * Once written, failures are an `AbortError` because repeating
+   * a command could overwrite a newer value.
+   * @private
+   * @param {Buffer} buffer encoded packet
+   * @param {Number} sequenceN sequence number encoded in the buffer
+   * @returns {Promise<any>} returned data for the packet
+   */
+  _request(buffer, sequenceN) {
+    return new Promise((resolve, reject) => {
+      this.client.write(buffer);
+
+      let timeout;
+      const resolver = data => {
+        clearTimeout(timeout);
+        resolve(data);
+      };
+
+      resolver.fail = error => {
+        clearTimeout(timeout);
+        if (this._resolvers[sequenceN] === resolver) {
+          delete this._resolvers[sequenceN];
+        }
+
+        reject(new pRetry.AbortError(error));
+      };
+
+      timeout = setTimeout(() => {
+        resolver.fail(requestError(RESPONSE_TIMEOUT, 'Timeout waiting for response from device id: ' + this.device.id));
+      }, this._responseTimeout * 2500);
+      timeout.unref();
+
+      this._resolvers[sequenceN] = resolver;
+    });
+  }
+
+  /**
    * Finds the request a packet answers.
-   * Some devices number their replies with their own counter, so a
-   * query reply without an exact match answers the oldest open query.
    * @private
    * @param {Packet} packet received packet
-   * @returns {String|undefined} key in `_resolvers`, `undefined` if
-   * no request matches or if it is unclear which subdevice answered
+   * @returns {Number|undefined} key in `_resolvers`, `undefined` if no request matches
    */
   _findRequest({sequenceN, commandByte, payload}) {
-    const isQuery = ([, resolver]) => QUERY_COMMANDS.includes(resolver.commandByte);
-    const requests = Object.entries(this._resolvers).filter(([, {client}]) => client === this.client);
-    const exact = requests.find(([key]) => key === String(sequenceN));
-
-    if (QUERY_COMMANDS.includes(commandByte)) {
+    const query = this._openQuery;
+    if (
+      QUERY_COMMANDS.includes(commandByte) &&
+      query && QUERY_COMMANDS.includes(query.commandByte) && query.sequenceN in this._resolvers
+    ) {
       const cid = payload ? payload.cid : undefined;
-      if (exact && isQuery(exact) && (!cid || !exact[1].cid || exact[1].cid === cid)) {
-        return exact[0];
-      }
-
-      const queries = requests.filter(request => isQuery(request) && (!cid || request[1].cid === cid));
-      if (new Set(queries.map(([, resolver]) => resolver.cid)).size === 1) {
-        return queries[0][0];
-      }
-
-      if (exact && isQuery(exact)) {
-        return undefined;
-      }
+      const isAnswer = !cid || cid === query.cid || (!query.cid && sequenceN === query.sequenceN);
+      return isAnswer ? query.sequenceN : undefined;
     }
 
-    return exact && exact[0];
+    return sequenceN in this._resolvers ? sequenceN : undefined;
   }
 
   /**
    * Reports a failed request that was issued by the library itself.
-   * An unanswered one is only logged because no caller waits for it.
+   * An unanswered or cancelled one is only logged because no caller waits for it.
    * @private
    * @param {Error} error reason of the failure
    */
   _handleAutomaticRequestError(error) {
     debug('Error in automatic request: ' + error);
-    if (error.code !== RESPONSE_TIMEOUT) {
+    if (![RESPONSE_TIMEOUT, CONNECTION_CLOSED].includes(error.code)) {
       this.emit('error', error);
     }
   }
@@ -899,7 +917,6 @@ class TuyaDevice extends EventEmitter {
         // Remove resolver
         this._setResolver = undefined;
         this._setResolveAllowGet = undefined;
-        delete this._resolvers[packet.sequenceN];
         this._expectRefreshResponseForSequenceN = undefined;
       } else if (packet.sequenceN in this._resolvers) {
         // Call data resolver for sequence number
@@ -961,7 +978,6 @@ class TuyaDevice extends EventEmitter {
       // Remove resolver
       this._setResolver = undefined;
       this._setResolveAllowGet = undefined;
-      delete this._resolvers[packet.sequenceN];
       this._expectRefreshResponseForSequenceN = undefined;
       return;
     }
@@ -977,7 +993,6 @@ class TuyaDevice extends EventEmitter {
       // Remove resolver
       this._setResolver = undefined;
       this._setResolveAllowGet = undefined;
-      delete this._resolvers[packet.sequenceN];
       this._expectRefreshResponseForSequenceN = undefined;
       return;
     }
@@ -988,9 +1003,7 @@ class TuyaDevice extends EventEmitter {
 
       // Remove resolver
       delete this._resolvers[request];
-      if (request === String(this._expectRefreshResponseForSequenceN)) {
-        this._expectRefreshResponseForSequenceN = undefined;
-      }
+      this._expectRefreshResponseForSequenceN = undefined;
     }
   }
 
@@ -1007,6 +1020,11 @@ class TuyaDevice extends EventEmitter {
 
     this._connected = false;
     this.device.parser.cipher.setSessionKey(null);
+
+    const openQuery = this._openQuery && this._resolvers[this._openQuery.sequenceN];
+    if (openQuery) {
+      openQuery.fail(requestError(CONNECTION_CLOSED, 'Connection closed before the device answered'));
+    }
 
     // Clear timeouts
     clearInterval(this._pingPongInterval);

@@ -60,28 +60,6 @@ test.serial('replies with a different sequence number answer equal queries in or
   t.deepEqual(await Promise.all([device.get(), device.get()]), [1, 2]);
 });
 
-test.serial('replies with a different sequence number are matched by cid', async t => {
-  const {device} = await setup(t, (packet, reply, requests) => {
-    if (requests.length === 2) {
-      for (const {sequenceN, payload: {cid}} of [...requests].reverse()) {
-        reply(CommandType.DP_QUERY, sequenceN + 50, {cid, dps: {1: cid}});
-      }
-    }
-  });
-
-  t.deepEqual(await Promise.all([device.get({cid: 'A'}), device.get({cid: 'B'})]), ['A', 'B']);
-});
-
-test.serial('a reply that could answer different subdevices is not assigned to any', async t => {
-  const {device} = await setup(t, (packet, reply, requests) => {
-    if (requests.length === 2) {
-      reply(CommandType.DP_QUERY, packet.sequenceN + 50, {dps: {1: true}});
-    }
-  });
-
-  await Promise.all(['A', 'B'].map(cid => t.throwsAsync(device.get({cid}), {code: 'ERR_RESPONSE_TIMEOUT'})));
-});
-
 test.serial('an unanswered get() rejects, is not sent again and leaves nothing behind', async t => {
   const {device, requests} = await setup(t, () => {});
 
@@ -137,17 +115,6 @@ test.serial('a queued set() does not replace an open get()', async t => {
   t.is(value, 'read');
 });
 
-test.serial('replies with the sent sequence numbers may arrive in any order', async t => {
-  const {device} = await setup(t, (packet, reply, requests) => {
-    if (requests.length === 2) {
-      reply(CommandType.DP_QUERY, requests[1].sequenceN, {dps: {1: 'second'}});
-      reply(CommandType.DP_QUERY, requests[0].sequenceN, {dps: {1: 'first'}});
-    }
-  });
-
-  t.deepEqual(await Promise.all([device.get(), device.get()]), ['first', 'second']);
-});
-
 test.serial('an open get() and refresh() both resolve with different sequence numbers', async t => {
   const {device} = await setup(t, ({commandByte, sequenceN}, reply) => reply(commandByte, sequenceN + 50, {dps: {1: commandByte}}));
 
@@ -166,21 +133,67 @@ for (const [name, offset] of [['the sent', 0], ['a different', 50]]) {
   });
 }
 
-for (const [name, sequenceN] of [['a different', () => 900], ['an old', requests => requests[0].sequenceN]]) {
-  test.serial(`a request of a closed connection is not answered by ${name} sequence number`, async t => {
-    const {device} = await setup(t, (packet, reply, requests) => {
-      if (requests.length === 2) {
-        reply(CommandType.DP_QUERY, sequenceN(requests), {dps: {1: 'new'}});
-      }
-    });
-    const closed = t.throwsAsync(device.get(), {code: 'ERR_RESPONSE_TIMEOUT'});
-    await delay(50);
-    device.disconnect();
-    // Let the old socket close before connecting again
-    await delay(50);
-    await device.connect();
-
-    t.is(await device.get(), 'new');
-    await closed;
+test.serial('parallel queries of subdevices get their own data although the device counts differently', async t => {
+  const {device} = await setup(t, ({sequenceN, payload: {cid}}, reply) => {
+    // Let a second query arrive before the answer if both were sent at once
+    setTimeout(() => reply(CommandType.DP_QUERY, sequenceN + 1, {dps: {1: cid}}), 50);
   });
-}
+
+  t.deepEqual(await Promise.all([device.get({cid: 'A'}), device.get({cid: 'B'})]), ['A', 'B']);
+});
+
+test.serial('an unanswered query does not block the next one', async t => {
+  const {device} = await setup(t, ({sequenceN}, reply, {length}) => {
+    if (length === 2) {
+      reply(CommandType.DP_QUERY, sequenceN, {dps: {1: 'second'}});
+    }
+  });
+
+  const unanswered = t.throwsAsync(device.get(), {code: 'ERR_RESPONSE_TIMEOUT'});
+  t.is(await device.get(), 'second');
+  await unanswered;
+});
+
+test.serial('a repeated reply is ignored', async t => {
+  const {device, errors} = await setup(t, ({sequenceN}, reply) => {
+    reply(CommandType.DP_QUERY, sequenceN, {dps: {1: true}});
+    reply(CommandType.DP_QUERY, sequenceN, {dps: {1: false}});
+  });
+
+  t.true(await device.get());
+  await delay(50);
+  t.deepEqual(errors, []);
+});
+
+test.serial('disconnect() rejects open and waiting queries without an error event', async t => {
+  const {device, requests, errors} = await setup(t, () => {}, {issueGetOnConnect: true});
+  const rejections = [device.get(), device.get()].map(query => t.throwsAsync(query, {code: 'ERR_CONNECTION_CLOSED'}));
+  await delay(50);
+  device.disconnect();
+  await Promise.all(rejections);
+
+  t.is(requests.length, 1);
+  t.deepEqual(device._resolvers, {});
+  t.deepEqual(errors, []);
+});
+
+test.serial('a query that cannot connect does not occupy the queue', async t => {
+  const {device} = await setup(t, () => {});
+  device.connect = () => new Promise(() => {});
+  device.get();
+  await delay(20);
+
+  t.is(device._queryQueue.pending, 0);
+});
+
+test.serial('the status update for a set() does not discard an open get() with the same sequence number', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => {
+    if (commandByte === CommandType.DP_QUERY) {
+      reply(CommandType.STATUS, sequenceN, {dps: {1: 'set'}});
+      reply(CommandType.DP_QUERY, sequenceN + 1, {dps: {1: 'read'}});
+    }
+  });
+
+  const [update, value] = await Promise.all([device.set({set: 'set'}), device.get()]);
+  t.deepEqual([update.dps[1], value], ['set', 'read']);
+});
