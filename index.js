@@ -94,6 +94,7 @@ class TuyaDevice extends EventEmitter {
 
     this._responseTimeout = 2; // Seconds
     this._connectTimeout = 5; // Seconds
+    this._connectTimeoutTimer = null;
     this._pingPongPeriod = 10; // Seconds
     this._pingPongTimeout = null;
     this._lastPingAt = new Date();
@@ -565,10 +566,48 @@ class TuyaDevice extends EventEmitter {
   }
 
   /**
+   * Reject and release a pending connection before notifying event listeners.
+   * Raises no unhandled rejection if nobody awaits the connection, because
+   * every failure is also emitted as `error`.
+   */
+  _rejectConnect(error) {
+    if (this.connectPromise) {
+      const promise = this.connectPromise;
+      delete this.connectPromise;
+      promise.catch(() => {});
+      promise.reject(error);
+    }
+  }
+
+  /**
+   * Reject the pending connection, close its socket and report the error
+   */
+  _failConnect(error) {
+    this._rejectConnect(error);
+    this.disconnect();
+    /**
+     * Emitted on socket error, usually a
+     * result of a connection timeout.
+     * Also emitted on parsing errors.
+     * @event TuyaDevice#error
+     * @property {Error} error error event
+     */
+    this.emit('error', error);
+  }
+
+  /**
    * Finish connecting and resolve
    */
   _finishConnect() {
+    clearTimeout(this._connectTimeoutTimer);
+    this._connectTimeoutTimer = null;
     this._connected = true;
+
+    const {client, connectPromise} = this;
+    delete this.connectPromise;
+    if (connectPromise) {
+      connectPromise.resolve(true);
+    }
 
     /**
      * Emitted when socket is connected
@@ -579,6 +618,11 @@ class TuyaDevice extends EventEmitter {
      * @event TuyaDevice#connected
      */
     this.emit('connected');
+
+    // A listener may have disconnected or already started a new attempt
+    if (!this._connected || this.client !== client) {
+      return;
+    }
 
     // Periodically send heartbeat ping
     this._pingPongInterval = setInterval(async () => {
@@ -601,12 +645,6 @@ class TuyaDevice extends EventEmitter {
         debug('Error getting on connect: ' + error);
         this.emit('error', error);
       });
-    }
-
-    // Resolve
-    if (this.connectPromise) {
-      this.connectPromise.resolve(true);
-      delete this.connectPromise;
     }
   }
 
@@ -637,33 +675,31 @@ class TuyaDevice extends EventEmitter {
     }
 
     this.createDeferredConnectPromise();
+    const {connectPromise} = this;
 
-    this.client = new net.Socket();
+    const client = new net.Socket();
+    this.client = client;
 
-    // Default connect timeout is ~1 minute,
-    // 5 seconds is a more reasonable default
-    // since `retry` is used.
-    this.client.setTimeout(this._connectTimeout * 1000, () => {
-      /**
-       * Emitted on socket error, usually a
-       * result of a connection timeout.
-       * Also emitted on parsing errors.
-       * @event TuyaDevice#error
-       * @property {Error} error error event
-       */
-      // this.emit('error', new Error('connection timed out'));
-      this.client.destroy();
-      this.emit('error', new Error('connection timed out'));
-      if (this.connectPromise) {
-        this.connectPromise.reject(new Error('connection timed out'));
-        delete this.connectPromise;
+    // Bound the entire connection attempt, including session-key negotiation.
+    // A socket inactivity timeout can be disabled by TCP connect or postponed
+    // indefinitely by incoming data before the handshake completes.
+    this._connectTimeoutTimer = setTimeout(() => {
+      if (this.client !== client) {
+        return;
       }
-    });
+
+      const error = new Error('connection timed out');
+      this._failConnect(error);
+    }, this._connectTimeout * 1000);
 
     // Add event listeners to socket
 
     // Parse response data
-    this.client.on('data', data => {
+    client.on('data', data => {
+      if (this.client !== client) {
+        return;
+      }
+
       debug(`Received data: ${data.toString('hex')}`);
 
       let packets;
@@ -696,6 +732,11 @@ class TuyaDevice extends EventEmitter {
       }
 
       packets.forEach(packet => {
+        // A listener may have started a new attempt while handling an earlier packet
+        if (this.client !== client) {
+          return;
+        }
+
         debug('Parsed:');
         debug(packet);
 
@@ -704,31 +745,42 @@ class TuyaDevice extends EventEmitter {
     });
 
     // Handle errors
-    this.client.on('error', err => {
-      debug('Error event from socket.', this.device.ip, err);
-
-      this.emit('error', new Error('Error from socket: ' + err.message));
-
-      if (!this._connected && this.connectPromise) {
-        this.connectPromise.reject(err);
-        delete this.connectPromise;
+    client.on('error', err => {
+      if (this.client !== client) {
+        return;
       }
 
-      this.client.destroy();
+      debug('Error event from socket.', this.device.ip, err);
+
+      this._rejectConnect(err);
+      this.disconnect();
+      this.emit('error', new Error('Error from socket: ' + err.message));
     });
 
     // Handle socket closure
-    this.client.on('close', () => {
+    client.on('close', () => {
+      // An error/disconnected listener may already have started a new attempt.
+      if (this.client !== client) {
+        return;
+      }
+
       debug(`Socket closed: ${this.device.ip}`);
 
-      this.disconnect();
+      if (!this.connectPromise) {
+        this.disconnect();
+        return;
+      }
+
+      const error = new Error('Connection closed before it was established');
+      this._failConnect(error);
     });
 
-    this.client.on('connect', async () => {
-      debug('Socket connected.');
+    client.on('connect', () => {
+      if (this.client !== client || client.destroyed) {
+        return;
+      }
 
-      // Remove connect timeout
-      this.client.setTimeout(0);
+      debug('Socket connected.');
 
       if (this.device.version === '3.4' || this.device.version === '3.5') {
         // Negotiate session key then emit 'connected'
@@ -743,9 +795,10 @@ class TuyaDevice extends EventEmitter {
           });
 
           debug('Protocol 3.4, 3.5: Negotiate Session Key - Send Msg 0x03');
-          this.client.write(buffer);
+          client.write(buffer);
         } catch (error) {
           debug('Error binding key for protocol 3.4, 3.5: ' + error);
+          this._failConnect(error);
         }
 
         return;
@@ -755,9 +808,13 @@ class TuyaDevice extends EventEmitter {
     });
 
     debug(`Connecting to ${this.device.ip}...`);
-    this.client.connect(this.device.port, this.device.ip);
+    try {
+      client.connect(this.device.port, this.device.ip);
+    } catch (error) {
+      this._failConnect(error);
+    }
 
-    return this.connectPromise;
+    return connectPromise;
   }
 
   _packetHandler(packet) {
@@ -765,6 +822,12 @@ class TuyaDevice extends EventEmitter {
     if (packet.commandByte === CommandType.SESS_KEY_NEG_RES) {
       if (!this.connectPromise) {
         debug('Protocol 3.4, 3.5: Ignore Key exchange message because no connection in progress.');
+        return;
+      }
+
+      // The payload is not a Buffer if it could not be decrypted
+      if (!Buffer.isBuffer(packet.payload) || packet.payload.length < 48) {
+        this._failConnect(new Error('Invalid response to the session key negotiation'));
         return;
       }
 
@@ -781,12 +844,7 @@ class TuyaDevice extends EventEmitter {
       const expLocalHmac = packet.payload.slice(16, 16 + 32).toString('hex');
       if (expLocalHmac !== calcLocalHmac) {
         const err = new Error(`HMAC mismatch(keys): expected ${expLocalHmac}, was ${calcLocalHmac}. ${packet.payload.toString('hex')}`);
-        if (this.connectPromise) {
-          this.connectPromise.reject(err);
-          delete this.connectPromise;
-        }
-
-        this.emit('error', err);
+        this._failConnect(err);
         return;
       }
 
@@ -953,18 +1011,21 @@ class TuyaDevice extends EventEmitter {
    * close the socket and exit gracefully.
    */
   disconnect() {
-    if (!this._connected) {
-      return;
-    }
-
     debug('Disconnect');
 
+    const wasConnected = this._connected;
     this._connected = false;
     this.device.parser.cipher.setSessionKey(null);
 
     // Clear timeouts
+    clearTimeout(this._connectTimeoutTimer);
+    this._connectTimeoutTimer = null;
     clearInterval(this._pingPongInterval);
     clearTimeout(this._pingPongTimeout);
+    this._pingPongTimeout = null;
+
+    // AbortError stops a _send() that waits for this connection from retrying
+    this._rejectConnect(new pRetry.AbortError('Connection closed before it was established'));
 
     if (this.client) {
       this.client.destroy();
@@ -978,7 +1039,9 @@ class TuyaDevice extends EventEmitter {
      * goes off the network.
      * @event TuyaDevice#disconnected
      */
-    this.emit('disconnected');
+    if (wasConnected) {
+      this.emit('disconnected');
+    }
   }
 
   /**
