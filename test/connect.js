@@ -45,3 +45,27 @@ test.serial('set() works after an earlier set() failed without IP', async t => {
     stub.shutdown();
   }
 });
+
+test.serial('a late send failure of a timed out set() does not affect the next set()', async t => {
+  const device = new TuyAPI({id: '22325186db4a2217dc8e',
+                             key: '4226aa407d5c1e2b',
+                             ip: 'localhost'});
+  const failSend = [];
+  device._send = () => new Promise((resolve, reject) => failSend.push(reject));
+  device.on('error', () => {
+    throw new Error('Listener failed');
+  });
+
+  device._responseTimeout = 0.01;
+  await t.throwsAsync(device.set({set: true}), {message: 'Listener failed'});
+
+  device._responseTimeout = 2;
+  const next = device.set({set: false});
+  await new Promise(resolve => setImmediate(resolve));
+  failSend[0](new Error('Send failed'));
+  await new Promise(resolve => setImmediate(resolve));
+
+  t.is(typeof device._setResolver, 'function');
+  device._setResolver('done');
+  t.is(await next, 'done');
+});

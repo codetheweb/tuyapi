@@ -453,12 +453,15 @@ class TuyaDevice extends EventEmitter {
       delete this._resolvers[sequenceN];
       this._expectRefreshResponseForSequenceN = undefined;
 
+      // Settle first: a throwing error listener must not leave this set() open
+      const wasSettled = resolvedOrRejected;
+      resolvedOrRejected = true;
+
       this.emit(
         'error',
         'Timeout waiting for status response from device id: ' + this.device.id
       );
-      if (!resolvedOrRejected) {
-        resolvedOrRejected = true;
+      if (!wasSettled) {
         throw new Error('Timeout waiting for status response from device id: ' + this.device.id);
       }
     }));
