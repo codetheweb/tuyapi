@@ -568,6 +568,12 @@ class TuyaDevice extends EventEmitter {
     this._connectTimeoutTimer = null;
     this._connected = true;
 
+    const {client, connectPromise} = this;
+    delete this.connectPromise;
+    if (connectPromise) {
+      connectPromise.resolve(true);
+    }
+
     /**
      * Emitted when socket is connected
      * to device. This event may be emitted
@@ -577,6 +583,11 @@ class TuyaDevice extends EventEmitter {
      * @event TuyaDevice#connected
      */
     this.emit('connected');
+
+    // A listener may have disconnected or already started a new attempt
+    if (!this._connected || this.client !== client) {
+      return;
+    }
 
     // Periodically send heartbeat ping
     this._pingPongInterval = setInterval(async () => {
@@ -599,12 +610,6 @@ class TuyaDevice extends EventEmitter {
         debug('Error getting on connect: ' + error);
         this.emit('error', error);
       });
-    }
-
-    // Resolve
-    if (this.connectPromise) {
-      this.connectPromise.resolve(true);
-      delete this.connectPromise;
     }
   }
 
@@ -695,6 +700,11 @@ class TuyaDevice extends EventEmitter {
       }
 
       packets.forEach(packet => {
+        // A listener may have started a new attempt while handling an earlier packet
+        if (this.client !== client) {
+          return;
+        }
+
         debug('Parsed:');
         debug(packet);
 
@@ -724,6 +734,7 @@ class TuyaDevice extends EventEmitter {
 
       debug(`Socket closed: ${this.device.ip}`);
 
+      this._rejectConnect(new Error('Connection closed before it was established'));
       this.disconnect();
     });
 
@@ -974,7 +985,12 @@ class TuyaDevice extends EventEmitter {
     clearInterval(this._pingPongInterval);
     clearTimeout(this._pingPongTimeout);
 
-    this._rejectConnect(new Error('Connection closed before it was established'));
+    if (this.connectPromise) {
+      // Cancelling is deliberate: it must not raise an unhandled rejection,
+      // and AbortError keeps _send() from reconnecting to retry its request
+      this.connectPromise.catch(() => {});
+      this._rejectConnect(new pRetry.AbortError('Connection closed before it was established'));
+    }
 
     if (this.client) {
       this.client.destroy();

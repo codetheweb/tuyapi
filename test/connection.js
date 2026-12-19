@@ -219,6 +219,73 @@ for (const version of ['3.4', '3.5']) {
   });
 }
 
+for (const version of ['3.4', '3.5']) {
+  test.serial(`${version}: disconnecting in a connected listener does not reconnect`, async t => {
+    const {device, attempts} = await setup(t, version, (socket, request) => socket.write(handshakeResponse(request, version)));
+    device.globalOptions.issueGetOnConnect = true;
+    device.on('connected', () => device.disconnect());
+    t.true(await bounded(device.connect()));
+    await delay(100);
+    t.false(device.isConnected());
+    t.is(attempts(), 1);
+  });
+
+  test.serial(`${version}: a retry from a connected listener resolves only once it is connected`, async t => {
+    const {device, attempts} = await setup(t, version, (socket, request) => socket.write(handshakeResponse(request, version)));
+    let retry;
+    device.once('connected', () => {
+      device.disconnect();
+      retry = device.connect().then(() => device.isConnected());
+    });
+    t.true(await bounded(device.connect()));
+    t.true(await bounded(retry));
+    t.is(attempts(), 2);
+  });
+
+  test.serial(`${version}: cancelling a handshake also cancels the request waiting for it`, async t => {
+    const {device, firstRequest, attempts} = await setup(t, version, () => {});
+    const rejection = t.throwsAsync(bounded(device.get()), {message: 'Connection closed before it was established'});
+    await firstRequest;
+    device.disconnect();
+    await rejection;
+    // The first retry would reconnect after about one second
+    await delay(1300);
+    t.false(device.isConnected());
+    t.is(attempts(), 1);
+  });
+
+  test.serial(`${version}: packets of a failed attempt do not affect a retry from an error listener`, async t => {
+    const {device, errors} = await setup(t, version, (socket, request) => {
+      const invalid = handshakeResponse(request, version, false);
+      socket.write(Buffer.concat([invalid, invalid]));
+    });
+    let retry;
+    device.once('error', () => {
+      retry = device.connect();
+    });
+    await t.throwsAsync(bounded(device.connect()), {message: /HMAC mismatch/});
+    t.true(await bounded(retry));
+    t.is(errors.length, 1);
+  });
+}
+
+test.serial('cancelling a connection nobody awaits raises no unhandled rejection', async t => {
+  const {device, firstRequest} = await setup(t, '3.5', () => {});
+  const unhandled = [];
+  const listener = error => unhandled.push(error);
+  process.on('unhandledRejection', listener);
+  try {
+    device.connect();
+    await firstRequest;
+    device.disconnect();
+    await delay(50);
+  } finally {
+    process.removeListener('unhandledRejection', listener);
+  }
+
+  t.deepEqual(unhandled, []);
+});
+
 test.serial('invalid socket options reject without retaining a pending attempt', async t => {
   const {device} = await setup(t, '3.5', () => {});
   device.device.port = -1;
