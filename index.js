@@ -405,6 +405,11 @@ class TuyaDevice extends EventEmitter {
       sequenceN
     });
 
+    // Without a response to wait for, a failed send would go unnoticed
+    if (!isValidString(this.device.ip)) {
+      return this.connect();
+    }
+
     // Make sure we only resolve or reject once
     let resolvedOrRejected = false;
 
@@ -424,6 +429,8 @@ class TuyaDevice extends EventEmitter {
         this._send(buffer, sequenceN).catch(error => {
           if (options.shouldWaitForResponse && !resolvedOrRejected) {
             resolvedOrRejected = true;
+            this._setResolver = undefined;
+            this._setResolveAllowGet = undefined;
             reject(error);
           }
         });
@@ -451,12 +458,15 @@ class TuyaDevice extends EventEmitter {
       delete this._resolvers[sequenceN];
       this._expectRefreshResponseForSequenceN = undefined;
 
+      // Settle first: a throwing error listener must not leave this set() open
+      const wasSettled = resolvedOrRejected;
+      resolvedOrRejected = true;
+
       this.emit(
         'error',
         'Timeout waiting for status response from device id: ' + this.device.id
       );
-      if (!resolvedOrRejected) {
-        resolvedOrRejected = true;
+      if (!wasSettled) {
         throw new Error('Timeout waiting for status response from device id: ' + this.device.id);
       }
     }));
@@ -470,6 +480,12 @@ class TuyaDevice extends EventEmitter {
    * @returns {Promise<any>} result of the action
    */
   _withConnection(action) {
+    // Without an IP, retrying can't succeed, so fail fast
+    // with the error from connect() instead of retrying 5 times
+    if (!isValidString(this.device.ip)) {
+      return this.connect();
+    }
+
     return pRetry(async () => {
       await this.connect();
       return action();
@@ -696,6 +712,12 @@ class TuyaDevice extends EventEmitter {
     if (this.connectPromise) {
       // If a connect approach still in progress simply return same Promise
       return this.connectPromise;
+    }
+
+    if (!isValidString(this.device.ip)) {
+      // Without an IP, net.Socket#connect() would silently
+      // connect to localhost instead of the device
+      return Promise.reject(new Error(`No IP address known for device ${this.device.id}. Call find() before connecting.`));
     }
 
     this.createDeferredConnectPromise();
@@ -1094,6 +1116,27 @@ class TuyaDevice extends EventEmitter {
     const listenerEncrypted = dgram.createSocket({type: 'udp4', reuseAddr: true});
     listenerEncrypted.bind(6667);
 
+    // Close both listeners exactly once, no matter whether
+    // find() resolves, rejects or times out
+    let listenersClosed = false;
+    const closeListeners = () => {
+      if (listenersClosed) {
+        return;
+      }
+
+      listenersClosed = true;
+
+      for (const socket of [listener, listenerEncrypted]) {
+        try {
+          socket.close();
+        } catch {
+          // Already closed, e.g. after a bind error
+        }
+
+        socket.removeAllListeners();
+      }
+    };
+
     const broadcastHandler = (resolve, reject) => message => {
       debug('Received UDP message.');
 
@@ -1123,8 +1166,22 @@ class TuyaDevice extends EventEmitter {
         return;
       }
 
+      if (!dataRes.payload || typeof dataRes.payload !== 'object') {
+        debug('Received empty payload. Ignoring.');
+        return;
+      }
+
       const thisID = dataRes.payload.gwId;
       const thisIP = dataRes.payload.ip;
+
+      // A broadcast without ID or IP can't identify a device. Without this
+      // check, `this.device.ip === thisIP` is `undefined === undefined` when
+      // only the ID is known, so find() would accept any such broadcast, take
+      // over a foreign gwId and resolve without an IP.
+      if (!isValidString(thisID) || !isValidString(thisIP)) {
+        debug('Broadcast without gwId or ip. Ignoring.');
+        return;
+      }
 
       // Try auto determine power data - DP 19 on some 3.1/3.3 devices, DP 5 for some 3.1 devices
       const thisDPS = dataRes.payload.dps;
@@ -1164,10 +1221,7 @@ class TuyaDevice extends EventEmitter {
         }
 
         // Cleanup
-        listener.close();
-        listener.removeAllListeners();
-        listenerEncrypted.close();
-        listenerEncrypted.removeAllListeners();
+        closeListeners();
         resolve(true);
       }
     };
@@ -1176,23 +1230,27 @@ class TuyaDevice extends EventEmitter {
 
     // Find IP for device
     return pTimeout(new Promise((resolve, reject) => { // Timeout
-      listener.on('message', broadcastHandler(resolve, reject));
+      // On rejection p-timeout clears its timer, so the timeout
+      // handler below never runs: close the listeners here too
+      const closeAndReject = error => {
+        closeListeners();
+        reject(error);
+      };
+
+      listener.on('message', broadcastHandler(resolve, closeAndReject));
 
       listener.on('error', err => {
-        reject(err);
+        closeAndReject(err);
       });
 
-      listenerEncrypted.on('message', broadcastHandler(resolve, reject));
+      listenerEncrypted.on('message', broadcastHandler(resolve, closeAndReject));
 
       listenerEncrypted.on('error', err => {
-        reject(err);
+        closeAndReject(err);
       });
     }), timeout * 1000, () => {
       // Have to do this so we exit cleanly
-      listener.close();
-      listener.removeAllListeners();
-      listenerEncrypted.close();
-      listenerEncrypted.removeAllListeners();
+      closeListeners();
 
       // Return all devices
       if (all) {
