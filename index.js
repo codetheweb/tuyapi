@@ -405,6 +405,11 @@ class TuyaDevice extends EventEmitter {
       sequenceN
     });
 
+    // Without a response to wait for, a failed send would go unnoticed
+    if (!isValidString(this.device.ip)) {
+      return this.connect();
+    }
+
     // Make sure we only resolve or reject once
     let resolvedOrRejected = false;
 
@@ -424,6 +429,8 @@ class TuyaDevice extends EventEmitter {
         this._send(buffer).catch(error => {
           if (options.shouldWaitForResponse && !resolvedOrRejected) {
             resolvedOrRejected = true;
+            this._setResolver = undefined;
+            this._setResolveAllowGet = undefined;
             reject(error);
           }
         });
@@ -451,12 +458,15 @@ class TuyaDevice extends EventEmitter {
       delete this._resolvers[sequenceN];
       this._expectRefreshResponseForSequenceN = undefined;
 
+      // Settle first: a throwing error listener must not leave this set() open
+      const wasSettled = resolvedOrRejected;
+      resolvedOrRejected = true;
+
       this.emit(
         'error',
         'Timeout waiting for status response from device id: ' + this.device.id
       );
-      if (!resolvedOrRejected) {
-        resolvedOrRejected = true;
+      if (!wasSettled) {
         throw new Error('Timeout waiting for status response from device id: ' + this.device.id);
       }
     }));
@@ -471,6 +481,12 @@ class TuyaDevice extends EventEmitter {
    * @returns {Promise<any>} returned data for request
    */
   _send(buffer) {
+    // Without an IP, retrying can't succeed, so fail fast
+    // with the error from connect() instead of retrying 5 times
+    if (!isValidString(this.device.ip)) {
+      return this.connect();
+    }
+
     const sequenceNo = this._currentSequenceN;
     // Retry up to 5 times
     return pRetry(() => {
@@ -612,6 +628,12 @@ class TuyaDevice extends EventEmitter {
     if (this.connectPromise) {
       // If a connect approach still in progress simply return same Promise
       return this.connectPromise;
+    }
+
+    if (!isValidString(this.device.ip)) {
+      // Without an IP, net.Socket#connect() would silently
+      // connect to localhost instead of the device
+      return Promise.reject(new Error(`No IP address known for device ${this.device.id}. Call find() before connecting.`));
     }
 
     this.createDeferredConnectPromise();
