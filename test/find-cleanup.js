@@ -36,7 +36,7 @@ test.serial('find() closes its UDP listeners when it rejects', async t => {
     const device = new TuyAPI({id: '22325186db4a2217dc8e',
                                key: '4226aa407d5c1e2b'});
 
-    const finding = device.find({timeout: 5});
+    const rejection = t.throwsAsync(device.find({timeout: 5}));
 
     // Wait for the listeners to be bound, then send a
     // packet that can't be parsed, which makes find() reject
@@ -49,7 +49,7 @@ test.serial('find() closes its UDP listeners when it rejects', async t => {
       });
     });
 
-    await t.throwsAsync(finding);
+    await rejection;
 
     t.is(spy.created.length, 2);
     t.true(spy.created.every(socket => socket.closeCalls === 1));
@@ -59,6 +59,32 @@ test.serial('find() closes its UDP listeners when it rejects', async t => {
 
   await delay(100);
 });
+
+for (const [index, name] of ['unencrypted', 'encrypted'].entries()) {
+  test.serial(`find() closes both UDP listeners when the ${name} one fails and is already closed`, async t => {
+    const spy = spyOnSockets();
+
+    try {
+      const device = new TuyAPI({id: '22325186db4a2217dc8e',
+                                 key: '4226aa407d5c1e2b'});
+
+      const rejection = t.throwsAsync(device.find({timeout: 5}));
+      await delay(200);
+
+      const error = new Error('Listener failed');
+      spy.created[index].close();
+      spy.created[index].emit('error', error);
+
+      t.is(await rejection, error);
+      t.is(spy.created[index].closeCalls, 2);
+      t.is(spy.created[1 - index].closeCalls, 1);
+    } finally {
+      spy.restore();
+    }
+
+    await delay(100);
+  });
+}
 
 test.serial('find() still closes its UDP listeners on timeout', async t => {
   const spy = spyOnSockets();
