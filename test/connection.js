@@ -292,27 +292,37 @@ for (const version of ['3.4', '3.5']) {
   });
 }
 
-test.serial('cancelling a connection nobody awaits raises no unhandled rejection', async t => {
-  const {device, firstRequest} = await setup(t, '3.5', () => {});
-  const unhandled = [];
-  const listener = error => unhandled.push(error);
-  process.on('unhandledRejection', listener);
-  try {
-    device.connect();
-    await firstRequest;
-    device.disconnect();
-    await delay(50);
-  } finally {
-    process.removeListener('unhandledRejection', listener);
-  }
+for (const [name, firstConnection, expectedErrors] of [
+  ['cancelling', () => {}, []],
+  ['a peer closing', socket => socket.end(), ['Connection closed before it was established']]
+]) {
+  test.serial(`${name} during a handshake nobody awaits raises no unhandled rejection`, async t => {
+    const {device, errors, firstRequest} = await setup(t, '3.5', firstConnection);
+    const unhandled = [];
+    const listener = error => unhandled.push(error);
+    process.on('unhandledRejection', listener);
+    try {
+      device.connect();
+      await firstRequest;
+      if (expectedErrors.length === 0) {
+        device.disconnect();
+      }
 
-  t.deepEqual(unhandled, []);
-});
+      await delay(50);
+    } finally {
+      process.removeListener('unhandledRejection', listener);
+    }
+
+    t.deepEqual(unhandled, []);
+    t.deepEqual(errors.map(({message}) => message), expectedErrors);
+  });
+}
 
 test.serial('invalid socket options reject without retaining a pending attempt', async t => {
-  const {device} = await setup(t, '3.5', () => {});
+  const {device, errors} = await setup(t, '3.5', () => {});
   device.device.port = -1;
-  await t.throwsAsync(device.connect(), {instanceOf: RangeError});
+  const error = await t.throwsAsync(device.connect(), {instanceOf: RangeError});
+  t.deepEqual(errors, [error]);
   t.is(device.connectPromise, undefined);
   t.true(device.client.destroyed);
   t.is(device._connectTimeoutTimer, null);

@@ -551,11 +551,14 @@ class TuyaDevice extends EventEmitter {
 
   /**
    * Reject and release a pending connection before notifying event listeners.
+   * Raises no unhandled rejection if nobody awaits the connection, because
+   * every failure is also emitted as `error`.
    */
   _rejectConnect(error) {
     if (this.connectPromise) {
       const promise = this.connectPromise;
       delete this.connectPromise;
+      promise.catch(() => {});
       promise.reject(error);
     }
   }
@@ -785,6 +788,7 @@ class TuyaDevice extends EventEmitter {
     } catch (error) {
       this._rejectConnect(error);
       this.disconnect();
+      this.emit('error', error);
     }
 
     return connectPromise;
@@ -993,12 +997,8 @@ class TuyaDevice extends EventEmitter {
     clearTimeout(this._pingPongTimeout);
     this._pingPongTimeout = null;
 
-    if (this.connectPromise) {
-      // Cancelling is deliberate: it must not raise an unhandled rejection,
-      // and AbortError stops a _send() that waits for this connection from retrying
-      this.connectPromise.catch(() => {});
-      this._rejectConnect(new pRetry.AbortError('Connection closed before it was established'));
-    }
+    // AbortError stops a _send() that waits for this connection from retrying
+    this._rejectConnect(new pRetry.AbortError('Connection closed before it was established'));
 
     if (this.client) {
       this.client.destroy();
