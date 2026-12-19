@@ -252,3 +252,61 @@ test.serial('a refresh reply does not answer an open get() with the same sequenc
 
   t.deepEqual(await Promise.all([device.refresh({dps: 1}), device.get()]), ['refreshed', 'read']);
 });
+
+test.serial('a refresh reply of another subdevice is ignored', async t => {
+  const {device} = await setup(t, ({sequenceN}, reply) => {
+    reply(CommandType.DP_REFRESH, sequenceN, {cid: 'A', dps: {1: 'A'}});
+    reply(CommandType.DP_REFRESH, sequenceN + 1, {cid: 'B', dps: {1: 'B'}});
+  });
+
+  t.is(await device.refresh({cid: 'B', dps: 1}), 'B');
+});
+
+test.serial('a status push of another subdevice does not answer a get()', async t => {
+  const {device} = await setup(t, ({sequenceN}, reply) => {
+    reply(CommandType.STATUS, sequenceN, {cid: 'A', dps: {1: 'A'}});
+    reply(CommandType.DP_QUERY, sequenceN, {cid: 'B', dps: {1: 'B'}});
+  });
+
+  t.is(await device.get({cid: 'B'}), 'B');
+});
+
+test.serial('a refresh reply does not complete a parallel set()', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => {
+    if (commandByte === CommandType.DP_REFRESH) {
+      reply(CommandType.DP_REFRESH, sequenceN, {dps: {1: 'refreshed'}});
+      reply(CommandType.STATUS, 0, {dps: {1: 'set'}});
+    }
+  });
+
+  const [update, value] = await Promise.all([device.set({set: 'set'}), device.refresh({dps: 1})]);
+  t.deepEqual([update.dps[1], value], ['set', 'refreshed']);
+});
+
+test.serial('disconnect() also cancels a waiting set(), but not a later one', async t => {
+  const {device, requests} = await setup(t, ({sequenceN, payload: {dps}}, reply) => {
+    if (dps[1] === 'later') {
+      reply(CommandType.STATUS, sequenceN, {dps});
+    }
+  });
+  const cancelled = ['open', 'waiting'].map(set => t.throwsAsync(device.set({set}), {code: 'ERR_CONNECTION_CLOSED'}));
+  await delay(50);
+  device.disconnect();
+  const later = device.set({set: 'later'});
+  await Promise.all(cancelled);
+
+  t.deepEqual(await later, {dps: {1: 'later'}});
+  t.deepEqual(requests.map(({payload}) => payload.dps[1]), ['open', 'later']);
+});
+
+test.serial('a refresh packet that completes a set() does not answer an open get()', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => {
+    if (commandByte === CommandType.DP_QUERY) {
+      reply(CommandType.DP_REFRESH, sequenceN, {dps: {1: 'set'}});
+      reply(CommandType.DP_QUERY, sequenceN, {dps: {1: 'read'}});
+    }
+  });
+
+  const [update, value] = await Promise.all([device.set({set: 'set'}), device.get()]);
+  t.deepEqual([update.dps[1], value], ['set', 'read']);
+});
