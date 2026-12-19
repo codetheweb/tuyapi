@@ -1008,6 +1008,27 @@ class TuyaDevice extends EventEmitter {
     const listenerEncrypted = dgram.createSocket({type: 'udp4', reuseAddr: true});
     listenerEncrypted.bind(6667);
 
+    // Close both listeners exactly once, no matter whether
+    // find() resolves, rejects or times out
+    let listenersClosed = false;
+    const closeListeners = () => {
+      if (listenersClosed) {
+        return;
+      }
+
+      listenersClosed = true;
+
+      for (const socket of [listener, listenerEncrypted]) {
+        try {
+          socket.close();
+        } catch {
+          // Already closed, e.g. after a bind error
+        }
+
+        socket.removeAllListeners();
+      }
+    };
+
     const broadcastHandler = (resolve, reject) => message => {
       debug('Received UDP message.');
 
@@ -1092,10 +1113,7 @@ class TuyaDevice extends EventEmitter {
         }
 
         // Cleanup
-        listener.close();
-        listener.removeAllListeners();
-        listenerEncrypted.close();
-        listenerEncrypted.removeAllListeners();
+        closeListeners();
         resolve(true);
       }
     };
@@ -1104,23 +1122,27 @@ class TuyaDevice extends EventEmitter {
 
     // Find IP for device
     return pTimeout(new Promise((resolve, reject) => { // Timeout
-      listener.on('message', broadcastHandler(resolve, reject));
+      // On rejection p-timeout clears its timer, so the timeout
+      // handler below never runs: close the listeners here too
+      const closeAndReject = error => {
+        closeListeners();
+        reject(error);
+      };
+
+      listener.on('message', broadcastHandler(resolve, closeAndReject));
 
       listener.on('error', err => {
-        reject(err);
+        closeAndReject(err);
       });
 
-      listenerEncrypted.on('message', broadcastHandler(resolve, reject));
+      listenerEncrypted.on('message', broadcastHandler(resolve, closeAndReject));
 
       listenerEncrypted.on('error', err => {
-        reject(err);
+        closeAndReject(err);
       });
     }), timeout * 1000, () => {
       // Have to do this so we exit cleanly
-      listener.close();
-      listener.removeAllListeners();
-      listenerEncrypted.close();
-      listenerEncrypted.removeAllListeners();
+      closeListeners();
 
       // Return all devices
       if (all) {
