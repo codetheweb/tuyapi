@@ -643,13 +643,6 @@ class TuyaDevice extends EventEmitter {
     // A socket inactivity timeout can be disabled by TCP connect or postponed
     // indefinitely by incoming data before the handshake completes.
     this._connectTimeoutTimer = setTimeout(() => {
-      /**
-       * Emitted on socket error, usually a
-       * result of a connection timeout.
-       * Also emitted on parsing errors.
-       * @event TuyaDevice#error
-       * @property {Error} error error event
-       */
       if (this.client !== client) {
         return;
       }
@@ -657,6 +650,13 @@ class TuyaDevice extends EventEmitter {
       const error = new Error('connection timed out');
       this._rejectConnect(error);
       this.disconnect();
+      /**
+       * Emitted on socket error, usually a
+       * result of a connection timeout.
+       * Also emitted on parsing errors.
+       * @event TuyaDevice#error
+       * @property {Error} error error event
+       */
       this.emit('error', error);
     }, this._connectTimeout * 1000);
 
@@ -734,8 +734,15 @@ class TuyaDevice extends EventEmitter {
 
       debug(`Socket closed: ${this.device.ip}`);
 
-      this._rejectConnect(new Error('Connection closed before it was established'));
+      if (!this.connectPromise) {
+        this.disconnect();
+        return;
+      }
+
+      const error = new Error('Connection closed before it was established');
+      this._rejectConnect(error);
       this.disconnect();
+      this.emit('error', error);
     });
 
     client.on('connect', () => {
@@ -984,10 +991,11 @@ class TuyaDevice extends EventEmitter {
     this._connectTimeoutTimer = null;
     clearInterval(this._pingPongInterval);
     clearTimeout(this._pingPongTimeout);
+    this._pingPongTimeout = null;
 
     if (this.connectPromise) {
       // Cancelling is deliberate: it must not raise an unhandled rejection,
-      // and AbortError keeps _send() from reconnecting to retry its request
+      // and AbortError stops a _send() that waits for this connection from retrying
       this.connectPromise.catch(() => {});
       this._rejectConnect(new pRetry.AbortError('Connection closed before it was established'));
     }

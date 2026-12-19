@@ -108,13 +108,14 @@ test.afterEach.always(async t => {
 
 for (const version of ['3.4', '3.5']) {
   test.serial(`${version}: close during handshake rejects and permits reconnection`, async t => {
-    const {device, attempts} = await setup(t, version, socket => socket.end());
+    const {device, errors, attempts} = await setup(t, version, socket => socket.end());
     const connecting = device.connect();
     t.is(device.connect(), connecting);
     await t.throwsAsync(bounded(connecting), {message: 'Connection closed before it was established'});
     t.false(device.isConnected());
     t.true(device.client.destroyed);
     t.is(device.connectPromise, undefined);
+    t.deepEqual(errors.map(({message}) => message), ['Connection closed before it was established']);
     t.true(await bounded(device.connect()));
     t.true(device.isConnected());
     t.is(attempts(), 2);
@@ -252,6 +253,28 @@ for (const version of ['3.4', '3.5']) {
     await delay(1300);
     t.false(device.isConnected());
     t.is(attempts(), 1);
+  });
+
+  test.serial(`${version}: a request is retried when the peer closes during the handshake`, async t => {
+    const {device, attempts} = await setup(t, version, socket => socket.end());
+    device.get().catch(() => {});
+    // The first retry follows after about one second
+    await delay(1500);
+    t.true(device.isConnected());
+    t.is(attempts(), 2);
+  });
+
+  test.serial(`${version}: a missed pong does not disable the ping timeout of the next connection`, async t => {
+    const {device} = await setup(t, version, (socket, request) => socket.write(handshakeResponse(request, version)));
+    device._responseTimeout = 0.1;
+    await device.connect();
+    await device._sendPing();
+    await delay(200);
+    t.false(device.isConnected());
+    await device.connect();
+    await device._sendPing();
+    await delay(200);
+    t.false(device.isConnected());
   });
 
   test.serial(`${version}: packets of a failed attempt do not affect a retry from an error listener`, async t => {
