@@ -166,7 +166,7 @@ test.serial('a repeated reply is ignored', async t => {
 });
 
 test.serial('disconnect() rejects open and waiting queries without an error event', async t => {
-  const {device, requests, errors} = await setup(t, () => {}, {issueGetOnConnect: true});
+  const {device, requests, errors} = await setup(t, () => {});
   const rejections = [device.get(), device.get()].map(query => t.throwsAsync(query, {code: 'ERR_CONNECTION_CLOSED'}));
   await delay(50);
   device.disconnect();
@@ -196,4 +196,59 @@ test.serial('the status update for a set() does not discard an open get() with t
 
   const [update, value] = await Promise.all([device.set({set: 'set'}), device.get()]);
   t.deepEqual([update.dps[1], value], ['set', 'read']);
+});
+
+test.serial('disconnect() emits no error for a cancelled automatic get()', async t => {
+  const {device, requests, errors} = await setup(t, () => {}, {issueGetOnConnect: true});
+  await delay(50);
+  device.disconnect();
+  await delay(50);
+
+  t.is(requests.length, 1);
+  t.deepEqual(errors, []);
+});
+
+test.serial('a set() interrupted by disconnect() rejects and does not block the next one', async t => {
+  const {device} = await setup(t, (packet, reply, {length}) => {
+    if (length === 2) {
+      reply(CommandType.STATUS, 0, {dps: {1: true}});
+    }
+  });
+  const interrupted = t.throwsAsync(device.set({set: true}), {code: 'ERR_CONNECTION_CLOSED'});
+  await delay(50);
+  device.disconnect();
+  await interrupted;
+
+  t.deepEqual(await device.set({set: true}), {dps: {1: true}});
+});
+
+test.serial('an answered get() resolves even if a data listener disconnects', async t => {
+  const {device} = await setup(t, ({sequenceN}, reply) => reply(CommandType.DP_QUERY, sequenceN, {dps: {1: true}}));
+  device.on('data', () => device.disconnect());
+
+  t.true(await device.get());
+});
+
+test.serial('an unanswered refresh() does not delay a get()', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => {
+    if (commandByte === CommandType.DP_QUERY) {
+      reply(CommandType.DP_QUERY, sequenceN, {dps: {1: true}});
+    }
+  });
+  const refresh = t.throwsAsync(device.refresh(), {code: 'ERR_RESPONSE_TIMEOUT'});
+  const first = await Promise.race([device.get(), refresh.then(() => 'refresh')]);
+
+  t.true(first);
+  await refresh;
+});
+
+test.serial('a refresh reply does not answer an open get() with the same sequence number', async t => {
+  const {device} = await setup(t, ({commandByte, sequenceN}, reply) => {
+    if (commandByte === CommandType.DP_QUERY) {
+      reply(CommandType.DP_REFRESH, sequenceN, {dps: {1: 'refreshed'}});
+      reply(CommandType.DP_QUERY, sequenceN + 1, {dps: {1: 'read'}});
+    }
+  });
+
+  t.deepEqual(await Promise.all([device.refresh({dps: 1}), device.get()]), ['refreshed', 'read']);
 });
