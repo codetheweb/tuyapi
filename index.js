@@ -1037,8 +1037,22 @@ class TuyaDevice extends EventEmitter {
         return;
       }
 
+      if (!dataRes.payload || typeof dataRes.payload !== 'object') {
+        debug('Received empty payload. Ignoring.');
+        return;
+      }
+
       const thisID = dataRes.payload.gwId;
       const thisIP = dataRes.payload.ip;
+
+      // A broadcast without ID or IP can't identify a device. Without this
+      // check, `this.device.ip === thisIP` is `undefined === undefined` when
+      // only the ID is known, so find() would accept any such broadcast, take
+      // over a foreign gwId and resolve without an IP.
+      if (!isValidString(thisID) || !isValidString(thisIP)) {
+        debug('Broadcast without gwId or ip. Ignoring.');
+        return;
+      }
 
       // Try auto determine power data - DP 19 on some 3.1/3.3 devices, DP 5 for some 3.1 devices
       const thisDPS = dataRes.payload.dps;
