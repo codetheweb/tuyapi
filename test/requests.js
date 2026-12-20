@@ -310,3 +310,32 @@ test.serial('a refresh packet that completes a set() does not answer an open get
   const [update, value] = await Promise.all([device.set({set: 'set'}), device.get()]);
   t.deepEqual([update.dps[1], value], ['set', 'read']);
 });
+
+for (const [name, request] of [
+  ['set()', device => device.set({set: true})],
+  ['get()', device => device.get()],
+  ['refresh()', device => device.refresh()]
+]) {
+  test.serial(`a cancelled ${name} is not sent on the next connection`, async t => {
+    const {device, requests} = await setup(t, () => {});
+    const cancelled = t.throwsAsync(request(device), {code: 'ERR_CONNECTION_CLOSED'});
+    device.disconnect();
+    await device.connect();
+    await cancelled;
+    await delay(50);
+
+    t.deepEqual(requests, []);
+  });
+}
+
+test.serial('a waiting get() is not sent on the next connection', async t => {
+  const {device, requests} = await setup(t, () => {});
+  const cancelled = [1, 2].map(() => t.throwsAsync(device.get(), {code: 'ERR_CONNECTION_CLOSED'}));
+  await delay(50);
+  device.disconnect();
+  await device.connect();
+  await Promise.all(cancelled);
+  await delay(50);
+
+  t.is(requests.length, 1);
+});

@@ -469,7 +469,8 @@ class TuyaDevice extends EventEmitter {
 
   /**
    * Connects to the device if necessary and runs an action.
-   * Retries up to 5 times, unless the action rejects with an `AbortError`.
+   * Retries up to 5 times, unless the action rejects with an `AbortError`
+   * or the connection was closed in the meantime.
    * @private
    * @param {Function} action runs on an established connection
    * @returns {Promise<any>} result of the action
@@ -481,13 +482,27 @@ class TuyaDevice extends EventEmitter {
       return this.connect();
     }
 
+    const disconnectCount = this._disconnectCount;
+
     return pRetry(async () => {
       await this.connect();
+      this._assertNotClosedSince(disconnectCount);
       return action();
     }, {
       onFailedAttempt: error => {
         debug(`Attempt ${error.attemptNumber} failed. There are ${error.retriesLeft} retries left.`);
       }, retries: 5});
+  }
+
+  /**
+   * Keeps a cancelled request from being sent on a later connection
+   * @private
+   * @param {Number} disconnectCount value of `_disconnectCount` when the request was issued
+   */
+  _assertNotClosedSince(disconnectCount) {
+    if (this._disconnectCount !== disconnectCount) {
+      throw new pRetry.AbortError(requestError(CONNECTION_CLOSED, 'Connection closed before the request was sent'));
+    }
   }
 
   /**
@@ -521,11 +536,10 @@ class TuyaDevice extends EventEmitter {
     const isRefresh = commandByte === CommandType.DP_REFRESH;
     const queue = isRefresh ? this._refreshQueue : this._queryQueue;
 
-    return this._withConnection(() => queue.add(() => {
-      if (!this._connected) {
-        throw new pRetry.AbortError(requestError(CONNECTION_CLOSED, 'Connection closed before the query was sent'));
-      }
+    const disconnectCount = this._disconnectCount;
 
+    return this._withConnection(() => queue.add(() => {
+      this._assertNotClosedSince(disconnectCount);
       return this._request({data, commandByte}, {
         cid: data.cid,
         replyCommands: isRefresh ? [CommandType.DP_REFRESH] : QUERY_COMMANDS
