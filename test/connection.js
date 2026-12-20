@@ -247,7 +247,7 @@ for (const version of ['3.4', '3.5']) {
 
   test.serial(`${version}: cancelling a handshake also cancels the request waiting for it`, async t => {
     const {device, firstRequest, attempts} = await setup(t, version, () => {});
-    const rejection = t.throwsAsync(bounded(device.get()), {message: 'Connection closed before it was established'});
+    const rejection = t.throwsAsync(bounded(device.get()), {code: 'ERR_CONNECTION_CLOSED'});
     await firstRequest;
     device.disconnect();
     await rejection;
@@ -295,6 +295,40 @@ for (const version of ['3.4', '3.5']) {
     t.is(errors.length, 1);
   });
 }
+
+test.serial('3.4: requests issued before connecting use the session key and their own sequence numbers', async t => {
+  const sequenceNumbers = [];
+  const {device} = await setup(t, '3.4', (socket, request) => {
+    const peer = new MessageParser({key, version: '3.4'});
+    const reply = (commandByte, sequenceN, data) => socket.write(peer.encode({data, commandByte, sequenceN}));
+    const handle = ({commandByte, sequenceN, payload}) => {
+      sequenceNumbers.push(sequenceN);
+      if (commandByte === CommandType.CONTROL_NEW) {
+        reply(CommandType.STATUS, 1000, {dps: payload.dps});
+      } else {
+        reply(commandByte, sequenceN, {dps: {1: 'read'}});
+      }
+    };
+
+    let negotiated = false;
+    socket.on('data', data => {
+      if (!negotiated) {
+        negotiated = true;
+        data = peer.parsePacket(data).leftover;
+        peer.cipher.setSessionKey(device.sessionKey);
+      }
+
+      if (data) {
+        peer.parse(data).forEach(handle);
+      }
+    });
+    socket.write(handshakeResponse(request, '3.4'));
+  });
+
+  const results = await bounded(Promise.all([device.set({set: 'first'}), device.set({set: 'second'}), device.get()]));
+  t.deepEqual([results[0].dps[1], results[1].dps[1], results[2]], ['first', 'second', 'read']);
+  t.is(new Set(sequenceNumbers).size, 3);
+});
 
 for (const [name, change] of [
   ['an invalid authentication tag', response => {
