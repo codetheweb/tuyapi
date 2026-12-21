@@ -13,8 +13,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
       - name: Install and cache dependencies
         uses: bahmutov/npm-install@v1
 
       - name: Run linter
         run: npm run lint
+
+      - name: Check formatting
+        run: npm run format-verify

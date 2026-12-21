@@ -1,194 +1,176 @@
-import test from 'ava';
-import TuyaStub from '@tuyapi/stub';
-import clone from 'clone';
-import pRetry from 'p-retry';
-import delay from 'delay';
+const assert = require("assert").strict;
+const TuyaStub = require("@tuyapi/stub");
+const clone = require("clone");
+const pRetry = require("p-retry");
+const delay = require("delay");
 
-const TuyAPI = require('..');
+const TuyAPI = require("..");
 
-const stub = new TuyaStub({id: '22325186db4a2217dc8e',
-                           key: '4226aa407d5c1e2b',
-                           state: {1: false, 2: true}});
+const stub = new TuyaStub({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", state: { 1: false, 2: true } });
 
-test.serial('get property of device', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-  const thisStub = clone(stub);
-  thisStub.startServer();
-  await stubDevice.connect();
+describe("stub", () => {
+    it("get property of device", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        const thisStub = clone(stub);
+        thisStub.startServer();
+        await stubDevice.connect();
 
-  // Get status 3 different ways
-  const status = await stubDevice.get();
+        // Get status 3 different ways
+        const status = await stubDevice.get();
 
-  const schema = await stubDevice.get({schema: true});
+        const schema = await stubDevice.get({ schema: true });
 
-  const specificDPS = await stubDevice.get({dps: '1'});
+        const specificDPS = await stubDevice.get({ dps: "1" });
 
-  // Shutdown stub server before continuing
-  stubDevice.disconnect();
-  thisStub.shutdown();
+        // Shutdown stub server before continuing
+        stubDevice.disconnect();
+        thisStub.shutdown();
 
-  // Check responses
-  t.is(status, thisStub.getProperty('1'));
+        // Check responses
+        assert.strictEqual(status, thisStub.getProperty("1"));
 
-  t.is(schema.dps['1'], thisStub.getProperty('1'));
+        assert.strictEqual(schema.dps["1"], thisStub.getProperty("1"));
 
-  t.is(specificDPS, thisStub.getProperty('1'));
-});
-
-test.serial('set property of device', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-  const thisStub = clone(stub);
-  thisStub.startServer();
-  await stubDevice.connect();
-
-  await stubDevice.set({set: true});
-
-  stubDevice.disconnect();
-  thisStub.shutdown();
-
-  t.is(true, thisStub.getProperty('1'));
-});
-
-test.serial('set multiple properties at once', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-  const thisStub = clone(stub);
-  thisStub.startServer();
-  await stubDevice.connect();
-
-  await stubDevice.set({multiple: true, data: {1: true, 2: false}});
-
-  stubDevice.disconnect();
-  thisStub.shutdown();
-
-  t.deepEqual({1: true, 2: false}, thisStub.getState());
-});
-
-test.serial('catch data event when property changes', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-
-  const thisStub = clone(stub);
-  thisStub.startServer();
-
-  await new Promise((resolve, reject) => {
-    stubDevice.on('data', data => {
-      t.is(data.dps['1'], thisStub.getProperty('1'));
-      resolve();
+        assert.strictEqual(specificDPS, thisStub.getProperty("1"));
     });
 
-    stubDevice.on('connected', () => {
-      thisStub.setProperty('1', true);
+    it("set property of device", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        const thisStub = clone(stub);
+        thisStub.startServer();
+        await stubDevice.connect();
+
+        await stubDevice.set({ set: true });
+
+        stubDevice.disconnect();
+        thisStub.shutdown();
+
+        assert.strictEqual(true, thisStub.getProperty("1"));
     });
 
-    stubDevice.on('error', error => reject(error));
+    it("set multiple properties at once", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        const thisStub = clone(stub);
+        thisStub.startServer();
+        await stubDevice.connect();
 
-    stubDevice.connect();
-  });
+        await stubDevice.set({ multiple: true, data: { 1: true, 2: false } });
 
-  stubDevice.disconnect();
-  thisStub.shutdown();
+        stubDevice.disconnect();
+        thisStub.shutdown();
 
-  t.pass();
-});
-
-test.serial('toggle property of device', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-  const thisStub = clone(stub);
-  thisStub.startServer();
-  await stubDevice.connect();
-
-  await stubDevice.toggle();
-
-  stubDevice.disconnect();
-  thisStub.shutdown();
-
-  t.is(true, thisStub.getProperty('1'));
-});
-
-test.serial('heartbeat event is fired', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
-
-  const thisStub = clone(stub);
-  thisStub.startServer();
-
-  stubDevice._pingPongPeriod = 0.5;
-
-  await new Promise((resolve, reject) => {
-    // One heartbeat must be in 1s as each one has 0.5s between
-    const toleranceTimeout = setTimeout(() => reject(), 1000);
-
-    stubDevice.on('heartbeat', () => {
-      clearTimeout(toleranceTimeout);
-      resolve();
+        assert.deepStrictEqual({ 1: true, 2: false }, thisStub.getState());
     });
 
-    stubDevice.on('error', error => reject(error));
+    it("catch data event when property changes", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-    stubDevice.connect();
-  });
+        const thisStub = clone(stub);
+        thisStub.startServer();
 
-  stubDevice.disconnect();
-  thisStub.shutdown();
+        await new Promise((resolve, reject) => {
+            stubDevice.on("data", data => {
+                assert.strictEqual(data.dps["1"], thisStub.getProperty("1"));
+                resolve();
+            });
 
-  t.pass();
-});
+            stubDevice.on("connected", () => {
+                thisStub.setProperty("1", true);
+            });
 
-test.serial('disconnected event is fired when heartbeat times out', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
+            stubDevice.on("error", error => reject(error));
 
-  const thisStub = clone(stub);
-  thisStub.respondToHeartbeat = false;
-  thisStub.startServer();
+            stubDevice.connect();
+        });
 
-  stubDevice._pingPongPeriod = 0.5;
+        stubDevice.disconnect();
+        thisStub.shutdown();
+    });
 
-  await stubDevice.connect();
+    it("toggle property of device", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        const thisStub = clone(stub);
+        thisStub.startServer();
+        await stubDevice.connect();
 
-  await new Promise(resolve => {
-    stubDevice.on('disconnected', () => resolve());
-  });
+        await stubDevice.toggle();
 
-  stubDevice.disconnect();
-  thisStub.shutdown();
+        stubDevice.disconnect();
+        thisStub.shutdown();
 
-  t.pass();
-});
+        assert.strictEqual(true, thisStub.getProperty("1"));
+    });
 
-test('can reconnect if device goes offline', async t => {
-  const stubDevice = new TuyAPI({id: '22325186db4a2217dc8e',
-                                 key: '4226aa407d5c1e2b',
-                                 ip: 'localhost'});
+    it("heartbeat event is fired", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-  const thisStub = clone(stub);
-  thisStub.startServer();
+        const thisStub = clone(stub);
+        thisStub.startServer();
 
-  stubDevice.on('error', () => {});
+        stubDevice._pingPongPeriod = 0.5;
 
-  await stubDevice.connect();
+        await new Promise((resolve, reject) => {
+            // One heartbeat must be in 1s as each one has 0.5s between
+            const toleranceTimeout = setTimeout(() => reject(), 1000);
 
-  thisStub.shutdown();
+            stubDevice.on("heartbeat", () => {
+                clearTimeout(toleranceTimeout);
+                resolve();
+            });
 
-  await delay(500);
+            stubDevice.on("error", error => reject(error));
 
-  thisStub.startServer();
+            stubDevice.connect();
+        });
 
-  // Attempt to reconnect
-  await pRetry(async () => {
-    await stubDevice.connect();
-  }, {retries: 3});
+        stubDevice.disconnect();
+        thisStub.shutdown();
+    });
 
-  t.pass();
+    it("disconnected event is fired when heartbeat times out", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+
+        const thisStub = clone(stub);
+        thisStub.respondToHeartbeat = false;
+        thisStub.startServer();
+
+        stubDevice._pingPongPeriod = 0.5;
+
+        await stubDevice.connect();
+
+        await new Promise(resolve => {
+            stubDevice.on("disconnected", () => resolve());
+        });
+
+        stubDevice.disconnect();
+        thisStub.shutdown();
+    });
+
+    it("can reconnect if device goes offline", async () => {
+        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+
+        const thisStub = clone(stub);
+        thisStub.startServer();
+
+        stubDevice.on("error", () => {});
+
+        await stubDevice.connect();
+
+        thisStub.shutdown();
+
+        await delay(500);
+
+        thisStub.startServer();
+
+        // Attempt to reconnect
+        await pRetry(
+            async () => {
+                await stubDevice.connect();
+            },
+            { retries: 3 },
+        );
+
+        stubDevice.disconnect();
+        thisStub.shutdown();
+    });
 });
