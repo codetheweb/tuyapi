@@ -9,9 +9,24 @@ const TuyAPI = require("..");
 const stub = new TuyaStub({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", state: { 1: false, 2: true } });
 
 describe("stub", () => {
+    let stubDevice;
+    let thisStub;
+
+    afterEach(() => {
+        if (stubDevice) {
+            stubDevice.disconnect();
+            stubDevice = undefined;
+        }
+
+        if (thisStub) {
+            thisStub.shutdown();
+            thisStub = undefined;
+        }
+    });
+
     it("get property of device", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
-        const thisStub = clone(stub);
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        thisStub = clone(stub);
         thisStub.startServer();
         await stubDevice.connect();
 
@@ -22,10 +37,6 @@ describe("stub", () => {
 
         const specificDPS = await stubDevice.get({ dps: "1" });
 
-        // Shutdown stub server before continuing
-        stubDevice.disconnect();
-        thisStub.shutdown();
-
         // Check responses
         assert.strictEqual(status, thisStub.getProperty("1"));
 
@@ -35,37 +46,31 @@ describe("stub", () => {
     });
 
     it("set property of device", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
-        const thisStub = clone(stub);
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        thisStub = clone(stub);
         thisStub.startServer();
         await stubDevice.connect();
 
         await stubDevice.set({ set: true });
 
-        stubDevice.disconnect();
-        thisStub.shutdown();
-
         assert.strictEqual(true, thisStub.getProperty("1"));
     });
 
     it("set multiple properties at once", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
-        const thisStub = clone(stub);
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        thisStub = clone(stub);
         thisStub.startServer();
         await stubDevice.connect();
 
         await stubDevice.set({ multiple: true, data: { 1: true, 2: false } });
 
-        stubDevice.disconnect();
-        thisStub.shutdown();
-
         assert.deepStrictEqual({ 1: true, 2: false }, thisStub.getState());
     });
 
     it("catch data event when property changes", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-        const thisStub = clone(stub);
+        thisStub = clone(stub);
         thisStub.startServer();
 
         await new Promise((resolve, reject) => {
@@ -82,29 +87,23 @@ describe("stub", () => {
 
             stubDevice.connect();
         });
-
-        stubDevice.disconnect();
-        thisStub.shutdown();
     });
 
     it("toggle property of device", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
-        const thisStub = clone(stub);
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        thisStub = clone(stub);
         thisStub.startServer();
         await stubDevice.connect();
 
         await stubDevice.toggle();
 
-        stubDevice.disconnect();
-        thisStub.shutdown();
-
         assert.strictEqual(true, thisStub.getProperty("1"));
     });
 
     it("heartbeat event is fired", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-        const thisStub = clone(stub);
+        thisStub = clone(stub);
         thisStub.startServer();
 
         stubDevice._pingPongPeriod = 0.5;
@@ -122,15 +121,12 @@ describe("stub", () => {
 
             stubDevice.connect();
         });
-
-        stubDevice.disconnect();
-        thisStub.shutdown();
     });
 
     it("disconnected event is fired when heartbeat times out", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-        const thisStub = clone(stub);
+        thisStub = clone(stub);
         thisStub.respondToHeartbeat = false;
         thisStub.startServer();
 
@@ -141,15 +137,12 @@ describe("stub", () => {
         await new Promise(resolve => {
             stubDevice.on("disconnected", () => resolve());
         });
-
-        stubDevice.disconnect();
-        thisStub.shutdown();
     });
 
     it("can reconnect if device goes offline", async () => {
-        const stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
+        stubDevice = new TuyAPI({ id: "22325186db4a2217dc8e", key: "4226aa407d5c1e2b", ip: "localhost" });
 
-        const thisStub = clone(stub);
+        thisStub = clone(stub);
         thisStub.startServer();
 
         stubDevice.on("error", () => {});
@@ -169,8 +162,5 @@ describe("stub", () => {
             },
             { retries: 3 },
         );
-
-        stubDevice.disconnect();
-        thisStub.shutdown();
     });
 });
