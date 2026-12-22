@@ -1,6 +1,5 @@
 # TuyAPI 🌧 🔌
 
-[![Build Status](https://travis-ci.com/codetheweb/tuyapi.svg?branch=master)](https://travis-ci.com/codetheweb/tuyapi)
 [![Coverage Status](https://coveralls.io/repos/github/codetheweb/tuyapi/badge.svg?branch=master)](https://coveralls.io/github/codetheweb/tuyapi?branch=master)
 ![Node Version](https://img.shields.io/badge/node-%3E=8-blue.svg)
 
