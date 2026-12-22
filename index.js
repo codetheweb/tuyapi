@@ -289,7 +289,7 @@ class TuyaDevice extends EventEmitter {
     /**
      * Sets a property on a device.
      * @param {Object} options Options object
-     * @param {Number} [options.dps=1] DPS index to set
+     * @param {Number|Array.Number} [options.dps=1] DPS index or array of DPS indexes to set
      * @param {*} [options.set] value to set
      * @param {String} [options.cid]
      * if specified, use device id of zigbee gateway and cid of subdevice to set its property
@@ -307,6 +307,9 @@ class TuyaDevice extends EventEmitter {
      * @example
      * // set custom property
      * tuya.set({dps: 2, set: false}).then(() => console.log('device was turned off'))
+     * @example
+     * // set the same value on multiple properties
+     * tuya.set({dps: [1, 2, 3], set: true}).then(() => console.log('devices were turned on'))
      * @example
      * // set multiple properties
      * tuya.set({
@@ -339,6 +342,8 @@ class TuyaDevice extends EventEmitter {
             dps = {
                 1: options.set,
             };
+        } else if (Array.isArray(options.dps)) {
+            dps = Object.fromEntries(options.dps.map(dp => [dp.toString(), options.set]));
         } else {
             dps = {
                 [options.dps.toString()]: options.set,
