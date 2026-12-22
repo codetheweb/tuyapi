@@ -1100,7 +1100,7 @@ class TuyaDevice extends EventEmitter {
             packet.payload.dps &&
             typeof packet.payload.dps[1] === "undefined"
         ) {
-            debug("Received DP_REFRESH packet.");
+            debug("Received STATUS packet without dps 1");
             /**
              * Emitted when dp_refresh data is proactive returned from device, omitting dps 1
              * Only changed dps are returned.
