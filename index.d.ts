@@ -36,7 +36,7 @@ declare module "tuyapi" {
     }
 
     interface SingleSetOptions {
-        dps: number;
+        dps: number | Array<number>;
         set: string | number | boolean;
         cid?: string;
         multiple?: boolean;

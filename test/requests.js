@@ -102,6 +102,36 @@ describe("requests", () => {
         assert.deepStrictEqual(device._resolvers, {});
     });
 
+    it("set() with an array of dps sends one key per DP", async () => {
+        const { device, requests } = await setup((packet, reply) =>
+            reply(CommandType.STATUS, 0, { dps: { 1: null, 2: null, 3: null } }),
+        );
+
+        await device.set({ dps: [1, 2, 3], set: null });
+
+        assert.strictEqual(requests.length, 1);
+        assert.strictEqual(requests[0].commandByte, CommandType.CONTROL);
+        assert.deepStrictEqual(requests[0].payload.dps, { 1: null, 2: null, 3: null });
+    });
+
+    it("refresh() fallback requests every configured DP", async () => {
+        const { device, requests } = await setup((packet, reply) => {
+            if (packet.commandByte === CommandType.DP_REFRESH) {
+                reply(CommandType.DP_REFRESH, packet.sequenceN, "json obj data unvalid");
+            } else {
+                reply(CommandType.STATUS, 0, { dps: { 4: 1, 5: 2, 6: 3, 18: 4, 19: 5, 20: 6 } });
+            }
+        });
+
+        await device.refresh({ schema: true });
+
+        assert.deepStrictEqual(
+            requests.map(({ commandByte }) => commandByte),
+            [CommandType.DP_REFRESH, CommandType.CONTROL],
+        );
+        assert.deepStrictEqual(requests[1].payload.dps, { 4: null, 5: null, 6: null, 18: null, 19: null, 20: null });
+    });
+
     it("toggle() does not write when the state could not be read", async () => {
         const { device, requests } = await setup(() => {});
 
