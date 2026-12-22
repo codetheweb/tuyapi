@@ -10,9 +10,12 @@
     "index.d.ts"
   ],
   "scripts": {
-    "lint": "xo",
-    "test": "npx ava --concurrency 1 # Unfortunately have to do this so we don't try to bind to the same port multiple times",
-    "coverage": "nyc npm test && nyc report --reporter=lcov",
+    "lint": "oxlint",
+    "lint-fix": "oxlint --fix",
+    "format": "oxfmt index.js index.d.ts \"lib/**/*.js\" \"test/**/*.js\"",
+    "format-verify": "oxfmt --check index.js index.d.ts \"lib/**/*.js\" \"test/**/*.js\"",
+    "test": "mocha",
+    "coverage": "nyc --reporter=lcov --reporter=text mocha",
     "document": "documentation build index.js -f html -o docs --config documentation.yml",
     "prepublishOnly": "npm test",
     "preversion": "npm test"
@@ -38,36 +41,19 @@
   },
   "homepage": "https://github.com/codetheweb/tuyapi#readme",
   "dependencies": {
-    "debug": "^4.4.0",
+    "debug": "^4.4.3",
     "p-queue": "6.6.2",
     "p-retry": "4.6.2",
     "p-timeout": "3.2.0"
   },
   "devDependencies": {
     "@tuyapi/stub": "0.3.0",
-    "ava": "2.4.0",
     "clone": "2.1.2",
-    "coveralls": "3.1.1",
-    "delay": "4.4.1",
+    "delay": "5.0.0",
     "documentation": "^14.0.3",
+    "mocha": "9.2.2",
     "nyc": "15.1.0",
-    "xo": "0.25.4"
-  },
-  "xo": {
-    "space": true,
-    "ignores": [
-      "docs"
-    ],
-    "rules": {
-      "max-len": "off",
-      "indent": [
-        "error",
-        2,
-        {
-          "ObjectExpression": "first",
-          "ArrayExpression": "first"
-        }
-      ]
-    }
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0"
   }
 }

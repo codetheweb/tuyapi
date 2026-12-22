@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "builtin": true,
+    "es2018": true,
+    "node": true
+  },
+  "ignorePatterns": ["docs/**", "coverage/**"],
+  "rules": {
+    "no-unused-vars": ["error", { "caughtErrors": "none" }]
+  },
+  "overrides": [
+    {
+      "files": ["test/**/*.js"],
+      "env": {
+        "mocha": true
+      }
+    }
+  ]
+}
