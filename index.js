@@ -866,6 +866,7 @@ class TuyaDevice extends EventEmitter {
                         if (packet.payload && packet.payload === "json obj data unvalid") {
                             this.emit("error", packet.payload);
 
+                            packet.invalidPayload = packet.payload;
                             packet.payload = {
                                 dps: {
                                     1: null,
@@ -1077,7 +1078,7 @@ class TuyaDevice extends EventEmitter {
                 this._setResolveAllowGet = undefined;
             } else {
                 debug("Received DP_REFRESH response packet");
-                this._resolveRequest(request, packet.payload);
+                this._resolveRequest(request, packet.invalidPayload || packet.payload);
             }
 
             return;
@@ -1162,7 +1163,7 @@ class TuyaDevice extends EventEmitter {
             return;
         }
 
-        this._resolveRequest(this._findRequest(packet), packet.payload);
+        this._resolveRequest(this._findRequest(packet), packet.invalidPayload || packet.payload);
     }
 
     /**
