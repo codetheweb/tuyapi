@@ -380,4 +380,34 @@ describe("requests", () => {
 
         assert.strictEqual(requests.length, 1);
     });
+
+    const nullDps = { 1: null, 2: null, 3: null, 101: null, 102: null, 103: null };
+    for (const [name, commandByte, request, expected, emitted] of [
+        ["get()", CommandType.DP_QUERY, device => device.get(), true, [{ dps: nullDps }, { dps: { 1: true } }]],
+        ["refresh()", CommandType.DP_REFRESH, device => device.refresh(), { 1: true }, [{ dps: { 1: true } }]],
+    ]) {
+        it(`${name} reads with SEND after invalid JSON with nullPayloadOnJSONError`, async () => {
+            const { device, requests, errors } = await setup(
+                (packet, reply) => {
+                    if (packet.commandByte === commandByte) {
+                        reply(commandByte, packet.sequenceN, "json obj data unvalid");
+                    } else {
+                        reply(CommandType.STATUS, 0, { dps: { 1: true } });
+                    }
+                },
+                { nullPayloadOnJSONError: true },
+            );
+            device._responseTimeout = 2;
+            const data = [];
+            device.on("data", payload => data.push(payload));
+
+            assert.deepStrictEqual(await request(device), expected);
+            assert.deepStrictEqual(
+                requests.map(packet => packet.commandByte),
+                [commandByte, CommandType.CONTROL],
+            );
+            assert.deepStrictEqual(errors, ["json obj data unvalid"]);
+            assert.deepStrictEqual(data, emitted);
+        });
+    }
 });
