@@ -109,6 +109,7 @@ class TuyaDevice extends EventEmitter {
         this._currentSequenceN = 0;
         this._resolvers = {};
         this._disconnectCount = 0;
+        this._retryWaits = new Set();
         this._setQueue = new PQueue({
             concurrency: 1,
         });
@@ -499,17 +500,55 @@ class TuyaDevice extends EventEmitter {
 
         return pRetry(
             async () => {
+                this._assertNotClosedSince(disconnectCount);
                 await this.connect();
                 this._assertNotClosedSince(disconnectCount);
                 return action();
             },
             {
-                onFailedAttempt: error => {
+                onFailedAttempt: async error => {
                     debug(`Attempt ${error.attemptNumber} failed. There are ${error.retriesLeft} retries left.`);
+                    // An error listener may have disconnected already
+                    if (error.retriesLeft > 0 && this._disconnectCount === disconnectCount) {
+                        await this._waitForRetry(error.attemptNumber);
+                    }
                 },
                 retries: 5,
+                // _waitForRetry() waits instead, because disconnect() can't end a wait of pRetry
+                minTimeout: 0,
             },
         );
+    }
+
+    /**
+     * Waits 1, 2, 4, 8 and 16 seconds before the retries of a request,
+     * or until the request is cancelled
+     * @private
+     * @param {Number} attemptNumber number of the failed attempt, starting at 1
+     * @returns {Promise<void>}
+     */
+    _waitForRetry(attemptNumber) {
+        return new Promise(resolve => {
+            const endWait = () => {
+                clearTimeout(timer);
+                this._retryWaits.delete(endWait);
+                resolve();
+            };
+
+            const timer = setTimeout(endWait, 1000 * 2 ** (attemptNumber - 1));
+            this._retryWaits.add(endWait);
+        });
+    }
+
+    /**
+     * Cancels all requests that were issued but not sent yet
+     * @private
+     */
+    _cancelRequests() {
+        this._disconnectCount++;
+        for (const endWait of this._retryWaits) {
+            endWait();
+        }
     }
 
     /**
@@ -691,7 +730,7 @@ class TuyaDevice extends EventEmitter {
             // If we do not expect a pong from a former ping, we need to set a timeout
             this._pingPongTimeout = setTimeout(() => {
                 if (this._lastPingAt < now) {
-                    this.disconnect();
+                    this._closeConnection();
                 }
             }, this._responseTimeout * 1000);
         } else {
@@ -742,7 +781,7 @@ class TuyaDevice extends EventEmitter {
      */
     _failConnect(error) {
         this._rejectConnect(error);
-        this.disconnect();
+        this._closeConnection();
         /**
          * Emitted on socket error, usually a
          * result of a connection timeout.
@@ -907,7 +946,7 @@ class TuyaDevice extends EventEmitter {
             debug("Error event from socket.", this.device.ip, err);
 
             this._rejectConnect(err);
-            this.disconnect();
+            this._closeConnection();
             this.emit("error", new Error("Error from socket: " + err.message));
         });
 
@@ -921,7 +960,7 @@ class TuyaDevice extends EventEmitter {
             debug(`Socket closed: ${this.device.ip}`);
 
             if (!this.connectPromise) {
-                this.disconnect();
+                this._closeConnection();
                 return;
             }
 
@@ -1168,14 +1207,25 @@ class TuyaDevice extends EventEmitter {
     /**
      * Disconnects from the device, use to
      * close the socket and exit gracefully.
+     * Also cancels requests that wait to connect again.
      */
     disconnect() {
+        this._cancelRequests();
+        this._closeConnection();
+    }
+
+    /**
+     * Closes the socket. Requests are only cancelled if a connection was
+     * established, a failed attempt to connect must not stop their retries.
+     * @private
+     */
+    _closeConnection() {
         debug("Disconnect");
 
         const wasConnected = this._connected;
         this._connected = false;
-        if (wasConnected || this.connectPromise) {
-            this._disconnectCount++;
+        if (wasConnected) {
+            this._cancelRequests();
         }
 
         this.device.parser.cipher.setSessionKey(null);

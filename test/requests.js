@@ -211,6 +211,18 @@ describe("requests", () => {
         assert.deepStrictEqual(errors, []);
     });
 
+    it("a lost connection rejects open and waiting queries", async () => {
+        const { device, requests } = await setup(() => {});
+        const rejections = [device.get(), device.get()].map(query =>
+            assert.rejects(query, { code: "ERR_CONNECTION_CLOSED" }),
+        );
+        await delay(50);
+        device.client.destroy();
+        await Promise.all(rejections);
+
+        assert.strictEqual(requests.length, 1);
+    });
+
     it("a query that cannot connect does not occupy the queue", async () => {
         const { device } = await setup(() => {});
         device.connect = () => new Promise(() => {});

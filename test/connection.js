@@ -333,6 +333,59 @@ describe("connection", () => {
         });
     }
 
+    it("disconnect() cancels requests that wait for their next attempt", async () => {
+        const { device, attempts } = await setup("3.5", socket => socket.end());
+        const failed = new Promise(resolve => device.once("error", resolve));
+        const rejections = [device.get(), device.refresh(), device.set({ set: true })].map(request =>
+            assert.rejects(bounded(request), { code: "ERR_CONNECTION_CLOSED" }),
+        );
+        await failed;
+        await delay(50);
+        const disconnectedAt = Date.now();
+        device.disconnect();
+        await Promise.all(rejections);
+        assert.ok(Date.now() - disconnectedAt < 500);
+
+        // The first retry would reconnect after about one second
+        await delay(1300);
+        assert.strictEqual(device.isConnected(), false);
+        assert.strictEqual(attempts(), 1);
+        assert.strictEqual(await bounded(device.connect()), true);
+    });
+
+    it("disconnecting in an error listener cancels the request that failed to connect", async () => {
+        const { device, attempts } = await setup("3.5", socket => socket.end());
+        let disconnectedAt;
+        device.once("error", () => {
+            disconnectedAt = Date.now();
+            device.disconnect();
+        });
+        await assert.rejects(bounded(device.get()), { code: "ERR_CONNECTION_CLOSED" });
+        assert.ok(Date.now() - disconnectedAt < 500);
+        assert.strictEqual(attempts(), 1);
+    });
+
+    it("a request is retried after a socket error", async () => {
+        const { device, firstRequest, attempts } = await setup("3.5", () => {});
+        device._waitForRetry = async () => {};
+        const connected = new Promise(resolve => device.once("connected", resolve));
+        device.get().catch(() => {});
+        await firstRequest;
+        device.client.destroy(new Error("Socket failed during handshake"));
+        await bounded(connected);
+        assert.strictEqual(attempts(), 2);
+    });
+
+    it("a request that never connects fails after five retries", async () => {
+        const { device, errors } = await setup("3.5", () => {});
+        const waits = [];
+        device._waitForRetry = async attemptNumber => waits.push(attemptNumber);
+        device.device.port = -1;
+        await assert.rejects(bounded(device.get()), RangeError);
+        assert.deepStrictEqual(waits, [1, 2, 3, 4, 5]);
+        assert.strictEqual(errors.length, 6);
+    });
+
     it("3.4: requests issued before connecting use the session key and their own sequence numbers", async () => {
         const sequenceNumbers = [];
         const { device } = await setup("3.4", (socket, request) => {
