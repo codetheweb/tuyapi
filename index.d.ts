@@ -67,6 +67,8 @@ declare module "tuyapi" {
     export default class TuyaDevice extends EventEmitter {
         constructor(options: TuyaDeviceOptions);
 
+        readonly refreshDpIds: Array<number>;
+
         connect(): Promise<boolean>;
         disconnect(): void;
         isConnected(): boolean;
