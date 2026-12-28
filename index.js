@@ -212,6 +212,16 @@ class TuyaDevice extends EventEmitter {
     }
 
     /**
+     * DPS indexes that `refresh()` requests when `requestedDPS` is not given.
+     * `find()` can change them to match the device.
+     * @readonly
+     * @returns {Array<Number>} a copy of the list
+     */
+    get refreshDpIds() {
+        return [...this._dpRefreshIds];
+    }
+
+    /**
      * Refresh a device's current status.
      * Defaults to returning all values.
      * @param {Object} [options] Options object

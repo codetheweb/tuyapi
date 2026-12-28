@@ -380,4 +380,21 @@ describe("requests", () => {
 
         assert.strictEqual(requests.length, 1);
     });
+
+    it("refreshDpIds returns the DPs that refresh() requests by default", async () => {
+        const { device, requests } = await setup((packet, reply) =>
+            reply(CommandType.DP_REFRESH, packet.sequenceN, { dps: { 1: true } }),
+        );
+        await device.refresh({ schema: true });
+
+        assert.deepStrictEqual(device.refreshDpIds, [4, 5, 6, 18, 19, 20]);
+        assert.deepStrictEqual(requests[0].payload.dpId, device.refreshDpIds);
+    });
+
+    it("changing the list from refreshDpIds does not change what refresh() requests", async () => {
+        const { device } = await setup(() => {});
+        device.refreshDpIds.push(99);
+
+        assert.deepStrictEqual(device.refreshDpIds, [4, 5, 6, 18, 19, 20]);
+    });
 });
